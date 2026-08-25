@@ -343,3 +343,164 @@ def calculate_risk_levels(
         "reward_amount": abs(take_profit - current_price),
         "risk_reward_ratio": 2.0,
     }
+
+
+def find_swing_points(df: pd.DataFrame, window: int = 5) -> Dict[str, List[int]]:
+    """Find swing highs and lows in price action.
+
+    A swing high is a high that is higher than N bars before and after.
+    A swing low is a low that is lower than N bars before and after.
+
+    Returns:
+        Dict with "swing_highs" and "swing_lows" indices
+    """
+    if len(df) < window * 2 + 1:
+        return {"swing_highs": [], "swing_lows": []}
+
+    swing_highs = []
+    swing_lows = []
+
+    for i in range(window, len(df) - window):
+        # Check for swing high
+        high = df["high"].iloc[i]
+        if all(high > df["high"].iloc[i-j] for j in range(1, window+1)) and \
+           all(high > df["high"].iloc[i+j] for j in range(1, window+1)):
+            swing_highs.append(i)
+
+        # Check for swing low
+        low = df["low"].iloc[i]
+        if all(low < df["low"].iloc[i-j] for j in range(1, window+1)) and \
+           all(low < df["low"].iloc[i+j] for j in range(1, window+1)):
+            swing_lows.append(i)
+
+    return {"swing_highs": swing_highs, "swing_lows": swing_lows}
+
+
+def analyze_market_structure(df: pd.DataFrame, lookback: int = 50) -> Dict:
+    """Analyze market structure for BOS (Break of Structure) and CHoCH (Change of Character).
+
+    BOS: Price breaks above previous swing high (bullish) or below swing low (bearish)
+         indicating trend continuation.
+    CHoCH: Price breaks below previous swing low in uptrend (bearish CHoCH)
+           or above swing high in downtrend (bullish CHoCH)
+           indicating trend reversal.
+
+    Returns:
+        Dict with structure analysis
+    """
+    if len(df) < lookback:
+        return {"structure": "unknown", "bos": False, "choch": False}
+
+    recent_df = df.tail(lookback)
+    swing_points = find_swing_points(recent_df, window=3)
+
+    if not swing_points["swing_highs"] or not swing_points["swing_lows"]:
+        return {"structure": "unknown", "bos": False, "choch": False}
+
+    # Get recent significant swings
+    recent_highs = [recent_df["high"].iloc[i] for i in swing_points["swing_highs"][-3:]]
+    recent_lows = [recent_df["low"].iloc[i] for i in swing_points["swing_lows"][-3:]]
+
+    if len(recent_highs) < 2 or len(recent_lows) < 2:
+        return {"structure": "unknown", "bos": False, "choch": False}
+
+    current_price = df["close"].iloc[-1]
+
+    # Determine trend direction from higher highs/lows
+    higher_highs = recent_highs[-1] > recent_highs[-2]
+    higher_lows = recent_lows[-1] > recent_lows[-2]
+    lower_highs = recent_highs[-1] < recent_highs[-2]
+    lower_lows = recent_lows[-1] < recent_lows[-2]
+
+    structure = "unknown"
+    bos = False
+    choch = False
+
+    if higher_highs and higher_lows:
+        structure = "uptrend"
+        # Check for BOS (broke above previous high)
+        bos = current_price > recent_highs[-2]
+        # Check for bearish CHoCH (broke below previous low)
+        choch = current_price < recent_lows[-2]
+    elif lower_highs and lower_lows:
+        structure = "downtrend"
+        # Check for BOS (broke below previous low)
+        bos = current_price < recent_lows[-2]
+        # Check for bullish CHoCH (broke above previous high)
+        choch = current_price > recent_highs[-2]
+    else:
+        structure = "consolidation"
+
+    # Calculate structure strength (0-1)
+    strength = 0.0
+    if structure == "uptrend":
+        strength = (recent_highs[-1] - recent_highs[-2]) / recent_highs[-2] if recent_highs[-2] > 0 else 0
+    elif structure == "downtrend":
+        strength = (recent_lows[-2] - recent_lows[-1]) / recent_lows[-2] if recent_lows[-2] > 0 else 0
+
+    return {
+        "structure": structure,
+        "bos": bos,
+        "choch": choch,
+        "strength": min(strength, 1.0),
+        "recent_high": recent_highs[-1],
+        "recent_low": recent_lows[-1],
+        "higher_highs": higher_highs,
+        "higher_lows": higher_lows,
+        "lower_highs": lower_highs,
+        "lower_lows": lower_lows,
+    }
+
+
+def get_higher_tf_trend(exchange, symbol: str, timeframes: List[str] = None) -> Dict:
+    """Analyze higher timeframe trends for a symbol.
+
+    Returns dict with trend info for each TF and overall alignment.
+    """
+    if timeframes is None:
+        timeframes = ["1h", "4h"]
+
+    result = {"alignment": "unknown", "timeframes": {}}
+    trends = []
+    strengths = []
+
+    for tf in timeframes:
+        try:
+            klines = exchange.get_klines(symbol, interval=tf, limit=100)
+            if len(klines) < 50:
+                result["timeframes"][tf] = {"trend": "insufficient_data", "strength": 0.0}
+                continue
+
+            df = pd.DataFrame(klines)
+            indicators = calculate_indicators(df)
+            trend = indicators.trend or "unknown"
+            strength = indicators.trend_strength or 0.0
+
+            result["timeframes"][tf] = {"trend": trend, "strength": strength}
+            trends.append(trend)
+            strengths.append(strength)
+        except Exception as e:
+            logger.error("Error analyzing higher TF", symbol=symbol, timeframe=tf, error=str(e))
+            result["timeframes"][tf] = {"trend": "error", "strength": 0.0}
+
+    # Determine alignment
+    if len(trends) >= 2:
+        if all(t == "uptrend" for t in trends):
+            result["alignment"] = "bullish"
+        elif all(t == "downtrend" for t in trends):
+            result["alignment"] = "bearish"
+        elif "uptrend" in trends and "downtrend" in trends:
+            result["alignment"] = "conflict"
+        elif "uptrend" in trends or "downtrend" in trends:
+            result["alignment"] = "mixed"
+        else:
+            result["alignment"] = "sideways"
+    elif len(trends) == 1:
+        result["alignment"] = trends[0] if trends[0] in ["uptrend", "downtrend"] else "sideways"
+
+    return result
+
+
+def get_btc_dominance_trend(exchange) -> Dict:
+    """Analyze BTC trend as proxy for overall market sentiment."""
+    return get_higher_tf_trend(exchange, "BTCUSDT", timeframes=["1h", "4h"])

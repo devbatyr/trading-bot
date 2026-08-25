@@ -50,6 +50,39 @@ class Config(BaseSettings):
     symbols_whitelist: List[str] = Field(default=[], description="Whitelisted symbols")
     symbols_blacklist: List[str] = Field(default=[], description="Blacklisted symbols")
 
+    # Multi-Timeframe Settings
+    higher_tf_timeframes: List[str] = Field(default=["1h", "4h"], description="Higher timeframes for confirmation")
+    higher_tf_alignment_boost: float = Field(default=15.0, description="Confidence boost when higher TF aligns")
+    higher_tf_conflict_penalty: float = Field(default=25.0, description="Confidence penalty when higher TF conflicts")
+    min_higher_tf_candles: int = Field(default=50, description="Minimum candles required for higher TF analysis")
+
+    # Funding Rate Settings
+    funding_threshold: float = Field(default=0.0001, description="Funding rate significance threshold (0.01%)")
+    funding_extreme_threshold: float = Field(default=0.0005, description="Extreme funding rate threshold (0.05%)")
+    funding_adjustment_normal: float = Field(default=10.0, description="Confidence adjustment for significant funding")
+    funding_adjustment_extreme: float = Field(default=20.0, description="Confidence adjustment for extreme funding")
+
+    # Open Interest Settings
+    oi_analysis_enabled: bool = Field(default=True, description="Enable Open Interest analysis")
+    oi_significant_change: float = Field(default=0.05, description="OI change considered significant (5%)")
+    oi_confidence_boost: float = Field(default=10.0, description="Confidence boost for OI confirmation")
+
+    # Liquidation Settings
+    liquidation_analysis_enabled: bool = Field(default=True, description="Enable liquidation heatmap analysis")
+    liquidation_threshold_usd: float = Field(default=100000, description="Liquidation cluster threshold ($100k)")
+
+    # Signal Tracking
+    signal_tracking_window_hours: int = Field(default=4, ge=1, le=48, description="Hours to track signal outcome")
+
+    # Daemon / Scheduler
+    scan_interval_minutes: int = Field(default=15, ge=1, le=1440, description="Daemon market scan interval (minutes)")
+    resolve_interval_minutes: int = Field(default=30, ge=1, le=1440, description="Daemon signal resolution interval (minutes)")
+
+    # Telegram
+    telegram_enabled: bool = Field(default=False, description="Enable Telegram notifications")
+    telegram_bot_token: str = Field(default="", description="Telegram bot token")
+    telegram_chat_id: str = Field(default="", description="Telegram chat ID for notifications")
+
     # Database
     database_url: str = Field(default="sqlite:///./data/trading_bot.db", description="Database URL")
 

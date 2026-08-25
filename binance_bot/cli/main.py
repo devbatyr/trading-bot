@@ -12,6 +12,7 @@ from binance_bot.core.config import get_config
 from binance_bot.core.database import init_db, get_db, SignalStatus, TradeStatus
 from binance_bot.core.exchange_client import BinanceFuturesClient
 from binance_bot.analyzer.signal_generator import SignalGenerator
+from binance_bot.analyzer.signal_tracker import SignalTracker
 from binance_bot.trading.order_manager import OrderManager
 
 app = typer.Typer(help="Binance Futures Trading Bot")
@@ -364,6 +365,370 @@ def config():
         f"Leverage: {cfg.leverage}x\n"
         f"Max positions: {cfg.max_positions}"
     ))
+
+
+@app.command()
+def resolve():
+    """Resolve expired signals and record their outcomes."""
+    console.print("[bold]Resolving expired signals...[/bold]")
+
+    try:
+        tracker = SignalTracker(get_exchange())
+        results = tracker.resolve_expired_signals()
+
+        if not results:
+            console.print("[dim]No expired signals to resolve[/dim]")
+            return
+
+        table = Table(title=f"Resolved Signals ({len(results)})", box=box.ROUNDED)
+        table.add_column("ID", style="dim")
+        table.add_column("Symbol", style="cyan")
+        table.add_column("Dir", style="bold")
+        table.add_column("Outcome", justify="center")
+        table.add_column("Max Profit", justify="right")
+        table.add_column("Max Loss", justify="right")
+
+        tp_count = 0
+        sl_count = 0
+        neutral_count = 0
+
+        for r in results:
+            if r["outcome"] == "tp_hit":
+                outcome_str = "[green]TP HIT[/green]"
+                tp_count += 1
+            elif r["outcome"] == "sl_hit":
+                outcome_str = "[red]SL HIT[/red]"
+                sl_count += 1
+            else:
+                outcome_str = "[yellow]NEUTRAL[/yellow]"
+                neutral_count += 1
+
+            dir_color = "green" if r["direction"] == "long" else "red"
+            table.add_row(
+                str(r["signal_id"]),
+                r["symbol"],
+                f"[{dir_color}]{r['direction'].upper()}[/{dir_color}]",
+                outcome_str,
+                f"{r['max_profit_pct']:+.2f}%",
+                f"{r['max_loss_pct']:+.2f}%",
+            )
+
+        console.print(table)
+        console.print(
+            f"\n[green]TP: {tp_count}[/green] | [red]SL: {sl_count}[/red] | [yellow]Neutral: {neutral_count}[/yellow]"
+        )
+
+    except Exception as e:
+        console.print(f"[red]Error: {e}[/red]")
+
+
+@app.command()
+def missed():
+    """Show missed signals statistics."""
+    console.print("[bold]Missed Signals Analysis[/bold]")
+
+    try:
+        tracker = SignalTracker(get_exchange())
+        stats = tracker.get_signal_accuracy_stats()
+        missed = tracker.get_missed_signals_report()
+
+        if stats["total"] == 0:
+            console.print("[dim]No resolved signals yet. Run 'resolve' first.[/dim]")
+            return
+
+        # Overall accuracy
+        console.print(Panel(
+            f"Total Signals: {stats['total']}\n"
+            f"[green]TP Hit: {stats['tp_hit_pct']:.1f}%[/green]\n"
+            f"[red]SL Hit: {stats['sl_hit_pct']:.1f}%[/red]\n"
+            f"[yellow]Neutral: {stats['neutral_pct']:.1f}%[/yellow]",
+            title="Signal Accuracy"
+        ))
+
+        if missed:
+            table = Table(title=f"Missed Profitable Signals ({len(missed)})", box=box.ROUNDED)
+            table.add_column("ID", style="dim")
+            table.add_column("Symbol", style="cyan")
+            table.add_column("Dir", style="bold")
+            table.add_column("Conf", justify="right")
+            table.add_column("Entry", justify="right")
+            table.add_column("TP", justify="right")
+            table.add_column("Max Profit", justify="right")
+
+            total_missed_profit = 0.0
+            for m in missed:
+                color = "green" if m["direction"] == "long" else "red"
+                table.add_row(
+                    str(m["signal_id"]),
+                    m["symbol"],
+                    f"[{color}]{m['direction'].upper()}[/{color}]",
+                    f"{m['confidence']:.1f}%",
+                    f"${m['entry']:,.2f}" if m["entry"] else "-",
+                    f"${m['tp']:,.2f}" if m["tp"] else "-",
+                    f"[green]+{m['max_profit_pct']:.2f}%[/green]",
+                )
+                total_missed_profit += m["max_profit_pct"] or 0
+
+            console.print(table)
+            console.print(
+                f"\n[bold]Total missed profit:[/bold] [green]+{total_missed_profit:.2f}%[/green] "
+                f"(~{total_missed_profit * 0.02:.2f}x risk)"
+            )
+        else:
+            console.print("[dim]No missed profitable signals[/dim]")
+
+    except Exception as e:
+        console.print(f"[red]Error: {e}[/red]")
+
+
+@app.command()
+def stats():
+    """Show comprehensive trading statistics."""
+    console.print("[bold]Trading Statistics[/bold]")
+
+    try:
+        from binance_bot.core.database import ExecutedTrade, SignalOutcome, TradeSignal
+
+        with get_db() as db:
+            # Section 1: Executed trades
+            executed = db.query(ExecutedTrade).filter(ExecutedTrade.status == TradeStatus.CLOSED).all()
+            if executed:
+                total_pnl = sum(t.realized_pnl or 0 for t in executed)
+                wins = sum(1 for t in executed if (t.realized_pnl or 0) > 0)
+                win_rate = (wins / len(executed)) * 100
+                pnl_color = "green" if total_pnl >= 0 else "red"
+
+                console.print(Panel(
+                    f"Closed Trades: {len(executed)}\n"
+                    f"Win Rate: {win_rate:.1f}% ({wins}/{len(executed)})\n"
+                    f"Total P&L: [{pnl_color}]{total_pnl:+.2f} USDT[/{pnl_color}]",
+                    title="Executed Trades"
+                ))
+            else:
+                console.print(Panel("No closed trades yet", title="Executed Trades"))
+
+            # Section 2: Signal accuracy
+            tracker = SignalTracker(get_exchange())
+            acc = tracker.get_signal_accuracy_stats()
+            if acc["total"] > 0:
+                console.print(Panel(
+                    f"Total Resolved Signals: {acc['total']}\n"
+                    f"[green]TP Hit: {acc['tp_hit_pct']:.1f}%[/green]\n"
+                    f"[red]SL Hit: {acc['sl_hit_pct']:.1f}%[/red]\n"
+                    f"[yellow]Neutral: {acc['neutral_pct']:.1f}%[/yellow]\n"
+                    f"Avg Max Profit: +{acc['avg_max_profit']:.2f}%\n"
+                    f"Avg Max Loss: {acc['avg_max_loss']:.2f}%",
+                    title="Signal Accuracy"
+                ))
+
+                # Section 3: Missed vs Executed
+                console.print(Panel(
+                    f"Missed TP hits: {acc['missed_tp']}\n"
+                    f"Missed SL hits: {acc['missed_sl']}\n"
+                    f"Missed profit: [green]+{acc['missed_profit_pct']:.2f}%[/green]",
+                    title="Opportunity Cost"
+                ))
+            else:
+                console.print(Panel("No resolved signals yet. Run 'resolve'.", title="Signal Accuracy"))
+
+            # Section 4: Higher TF impact
+            aligned_signals = db.query(TradeSignal).filter(
+                TradeSignal.higher_tf_trend.in_(["bullish", "bearish"]),
+                TradeSignal.outcome_recorded == True,
+            ).all()
+
+            if aligned_signals:
+                aligned_with_outcome = (
+                    db.query(TradeSignal, SignalOutcome)
+                    .join(SignalOutcome, TradeSignal.id == SignalOutcome.signal_id)
+                    .filter(
+                        TradeSignal.higher_tf_trend.in_(["bullish", "bearish"]),
+                    )
+                    .all()
+                )
+
+                aligned_tp = sum(1 for _, o in aligned_with_outcome if o.outcome == "tp_hit")
+                aligned_total = len(aligned_with_outcome)
+                if aligned_total > 0:
+                    aligned_wr = (aligned_tp / aligned_total) * 100
+                    console.print(Panel(
+                        f"Higher TF aligned signals: {aligned_total}\n"
+                        f"TP hit rate: {aligned_wr:.1f}%",
+                        title="Higher TF Impact"
+                    ))
+
+            # Section 5: Funding impact
+            extreme_funding = db.query(TradeSignal).filter(
+                TradeSignal.funding_rate != None,
+                TradeSignal.outcome_recorded == True,
+            ).all()
+
+            if extreme_funding:
+                with_funding = (
+                    db.query(TradeSignal, SignalOutcome)
+                    .join(SignalOutcome, TradeSignal.id == SignalOutcome.signal_id)
+                    .filter(TradeSignal.funding_rate != None)
+                    .all()
+                )
+
+                extreme = [o for s, o in with_funding if abs(s.funding_rate or 0) > 0.0005]
+                if extreme:
+                    extreme_tp = sum(1 for o in extreme if o.outcome == "tp_hit")
+                    extreme_wr = (extreme_tp / len(extreme)) * 100
+                    console.print(Panel(
+                        f"Signals with extreme funding: {len(extreme)}\n"
+                        f"TP hit rate: {extreme_wr:.1f}%",
+                        title="Funding Impact"
+                    ))
+
+    except Exception as e:
+        console.print(f"[red]Error: {e}[/red]")
+
+
+@app.command()
+def backtest(
+    symbol: str,
+    days: int = 30,
+    timeframe: str = "15m",
+):
+    """Run backtest on historical data."""
+    from binance_bot.analyzer.backtester import Backtester
+
+    console.print(f"[bold]Running backtest for {symbol}[/bold]")
+    console.print(f"Period: {days} days | Timeframe: {timeframe}")
+
+    try:
+        backtester = Backtester(get_exchange())
+        summary = backtester.run(symbol, days, timeframe)
+
+        if summary.total_signals == 0:
+            console.print("[yellow]No signals generated during backtest period[/yellow]")
+            return
+
+        # Summary panel
+        console.print(Panel(
+            f"Total Signals: {summary.total_signals}\n"
+            f"[green]TP Hits: {summary.tp_hits} ({summary.tp_hits/summary.total_signals*100:.1f}%)[/green]\n"
+            f"[red]SL Hits: {summary.sl_hits} ({summary.sl_hits/summary.total_signals*100:.1f}%)[/red]\n"
+            f"[yellow]Neutral: {summary.neutrals} ({summary.neutrals/summary.total_signals*100:.1f}%)[/yellow]\n"
+            f"Win Rate: {summary.win_rate:.1f}%\n"
+            f"Profit Factor: {summary.profit_factor:.2f}\n"
+            f"Avg Profit: +{summary.avg_profit:.2f}%\n"
+            f"Avg Loss: {summary.avg_loss:.2f}%",
+            title=f"Backtest Results: {symbol}"
+        ))
+
+        # Show recent trades
+        if summary.results:
+            table = Table(title="Recent Backtest Trades", box=box.ROUNDED)
+            table.add_column("Time", style="dim")
+            table.add_column("Dir", style="bold")
+            table.add_column("Entry", justify="right")
+            table.add_column("Outcome", justify="center")
+            table.add_column("P&L", justify="right")
+
+            for r in summary.results[-10:]:  # Show last 10
+                dir_color = "green" if r.direction == "long" else "red"
+                if r.outcome == "tp_hit":
+                    outcome_str = "[green]TP[/green]"
+                    pnl_color = "green"
+                elif r.outcome == "sl_hit":
+                    outcome_str = "[red]SL[/red]"
+                    pnl_color = "red"
+                else:
+                    outcome_str = "[yellow]N/A[/yellow]"
+                    pnl_color = "white"
+
+                table.add_row(
+                    r.entry_time.strftime("%m-%d %H:%M"),
+                    f"[{dir_color}]{r.direction.upper()}[/{dir_color}]",
+                    f"${r.entry_price:,.2f}",
+                    outcome_str,
+                    f"[{pnl_color}]{r.pnl_percent:+.2f}%[/{pnl_color}]",
+                )
+
+            console.print(table)
+
+    except Exception as e:
+        console.print(f"[red]Error: {e}[/red]")
+
+
+@app.command()
+def websocket(
+    action: str = "start",
+    symbols: Optional[str] = None,
+):
+    """Start/stop WebSocket client for real-time data.
+
+    ACTION: start, stop, status
+    SYMBOLS: comma-separated list (e.g., BTCUSDT,ETHUSDT)
+    """
+    from binance_bot.websocket_client import get_websocket_client
+
+    ws = get_websocket_client()
+
+    if action == "start":
+        console.print("[bold]Starting WebSocket client...[/bold]")
+        ws.connect()
+
+        if symbols:
+            symbol_list = [s.strip().upper() for s in symbols.split(",")]
+            for symbol in symbol_list:
+                ws.subscribe_ticker(symbol)
+                console.print(f"  Subscribed: {symbol}")
+
+        console.print("[green]✓ WebSocket running. Press Ctrl+C to stop.[/green]")
+
+        try:
+            import time
+            while True:
+                time.sleep(1)
+                # Show price updates
+                if ws.subscribed_symbols:
+                    table = Table(title="Live Prices", box=box.ROUNDED)
+                    table.add_column("Symbol", style="cyan")
+                    table.add_column("Price", justify="right")
+                    table.add_column("Updated", justify="right")
+
+                    for symbol in sorted(ws.subscribed_symbols):
+                        price = ws.get_price(symbol)
+                        if price:
+                            from time import time
+                            age = time() - ws.last_update.get(symbol, 0)
+                            table.add_row(
+                                symbol,
+                                f"${price:,.2f}",
+                                f"{age:.1f}s ago"
+                            )
+                        else:
+                            table.add_row(symbol, "-", "waiting...")
+
+                    console.clear()
+                    console.print(table)
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Stopping...[/yellow]")
+            ws.disconnect()
+
+    elif action == "stop":
+        ws.disconnect()
+        console.print("[green]✓ WebSocket stopped[/green]")
+
+    elif action == "status":
+        if ws.is_connected():
+            console.print(f"[green]Status: Connected[/green]")
+            console.print(f"Subscribed symbols: {', '.join(ws.subscribed_symbols)}")
+        else:
+            console.print("[red]Status: Disconnected[/red]")
+
+    else:
+        console.print("[red]Unknown action. Use: start, stop, status[/red]")
+
+
+@app.command()
+def daemon():
+    """Run the trading daemon: scheduler + Telegram bot (Ctrl+C to stop)."""
+    from binance_bot.daemon import run_daemon
+    run_daemon()
 
 
 # CLI entry point

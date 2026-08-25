@@ -159,6 +159,124 @@ class BinanceFuturesClient:
             logger.error("Failed to get 24h volumes", error=str(e))
             return {}
 
+    def get_funding_rate(self, symbol: str) -> Dict:
+        """Get latest funding rate for a symbol."""
+        try:
+            rates = self.client.futures_funding_rate(
+                symbol=symbol.upper(),
+                limit=1,
+            )
+            if rates:
+                rate = float(rates[0]["fundingRate"])
+                # Annualized: rate * 3 (per day) * 365
+                annualized = rate * 3 * 365
+                return {
+                    "symbol": symbol.upper(),
+                    "rate": rate,
+                    "annualized": annualized,
+                    "timestamp": rates[0]["fundingTime"],
+                }
+            return {"symbol": symbol.upper(), "rate": 0.0, "annualized": 0.0, "timestamp": 0}
+        except BinanceAPIException as e:
+            logger.error("Failed to get funding rate", symbol=symbol, error=str(e))
+            return {"symbol": symbol.upper(), "rate": 0.0, "annualized": 0.0, "timestamp": 0}
+
+    def get_open_interest(self, symbol: str) -> Dict:
+        """Get open interest for a symbol."""
+        try:
+            oi = self.client.futures_open_interest(symbol=symbol.upper())
+            return {
+                "symbol": symbol.upper(),
+                "open_interest": float(oi["openInterest"]),
+                "quote_volume": float(oi.get("quoteVolume", 0)),
+                "timestamp": oi["time"],
+            }
+        except BinanceAPIException as e:
+            logger.error("Failed to get open interest", symbol=symbol, error=str(e))
+            return {"symbol": symbol.upper(), "open_interest": 0.0, "quote_volume": 0.0, "timestamp": 0}
+
+    def get_liquidation_orders(
+        self,
+        symbol: str,
+        limit: int = 100,
+        start_time: Optional[int] = None,
+        end_time: Optional[int] = None,
+    ) -> List[Dict]:
+        """Get liquidation orders for a symbol."""
+        try:
+            orders = self.client.futures_liquidation_orders(
+                symbol=symbol.upper(),
+                limit=limit,
+                startTime=start_time,
+                endTime=end_time,
+            )
+            return [
+                {
+                    "symbol": o["symbol"],
+                    "price": float(o["price"]),
+                    "quantity": float(o["qty"]),
+                    "side": o["side"],  # BUY (short liquidation) or SELL (long liquidation)
+                    "value_usd": float(o["price"]) * float(o["qty"]),
+                    "timestamp": o["time"],
+                }
+                for o in orders
+            ]
+        except BinanceAPIException as e:
+            logger.error("Failed to get liquidation orders", symbol=symbol, error=str(e))
+            return []
+
+    def get_liquidation_heatmap(
+        self,
+        symbol: str,
+        hours: int = 4,
+        granularity: int = 100,
+    ) -> Dict[str, float]:
+        """Build a liquidation heatmap for price levels.
+
+        Returns a dict mapping price levels to liquidation volume.
+        Higher values indicate clusters of liquidations.
+        """
+        end_ms = int(time.time() * 1000)
+        start_ms = end_ms - (hours * 60 * 60 * 1000)
+
+        try:
+            orders = self.get_liquidation_orders(symbol, limit=1000, start_time=start_ms, end_time=end_ms)
+            if not orders:
+                return {}
+
+            # Group by price levels (rounded to nearest granularity)
+            heatmap = {}
+            for order in orders:
+                price = order["price"]
+                rounded_price = round(price / granularity) * granularity
+                if rounded_price not in heatmap:
+                    heatmap[rounded_price] = 0.0
+                heatmap[rounded_price] += order["value_usd"]
+
+            return dict(sorted(heatmap.items(), key=lambda x: x[1], reverse=True)[:10])
+        except Exception as e:
+            logger.error("Failed to build liquidation heatmap", symbol=symbol, error=str(e))
+            return {}
+
+    def get_klines_for_timeframes(
+        self,
+        symbol: str,
+        timeframes: List[str] = None,
+        limit: int = 100,
+    ) -> Dict[str, List[Dict]]:
+        """Get klines for multiple timeframes in one call."""
+        if timeframes is None:
+            timeframes = ["15m", "1h", "4h"]
+
+        result = {}
+        for tf in timeframes:
+            try:
+                result[tf] = self.get_klines(symbol, interval=tf, limit=limit)
+            except Exception as e:
+                logger.error("Failed to get klines", symbol=symbol, timeframe=tf, error=str(e))
+                result[tf] = []
+        return result
+
     def get_orderbook(self, symbol: str, limit: int = 100) -> Dict:
         """Get order book for a symbol."""
         try:

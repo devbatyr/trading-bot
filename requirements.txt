@@ -25,3 +25,12 @@ vaderSentiment>=3.3
 
 # Logging
 structlog
+
+# Telegram Bot
+python-telegram-bot>=20.0
+
+# WebSocket
+websocket-client>=1.6
+
+# Scheduler
+apscheduler>=3.10,<4

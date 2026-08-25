@@ -51,6 +51,14 @@ class TradeStatus(str, PyEnum):
     CANCELLED = "cancelled"
 
 
+class SignalOutcomeStatus(str, PyEnum):
+    """Signal outcome enumeration."""
+    PENDING = "pending"
+    TP_HIT = "tp_hit"
+    SL_HIT = "sl_hit"
+    NEUTRAL = "neutral"
+
+
 class TradeSignal(Base):
     """Trade signal model."""
     __tablename__ = "trade_signals"
@@ -80,6 +88,13 @@ class TradeSignal(Base):
     position_size = Column(Float, nullable=True)
     leverage = Column(Integer, default=1)
 
+    # Higher timeframe context
+    higher_tf_trend = Column(String(20), nullable=True)  # aligned_1h, aligned_4h, mixed, conflict
+    funding_rate = Column(Float, nullable=True)
+    funding_adjustment = Column(Float, nullable=True)  # how much funding changed confidence
+    btc_correlation_at_signal = Column(String(20), nullable=True)  # bullish, bearish, neutral
+    outcome_recorded = Column(Boolean, default=False)
+
     # Timestamps
     created_at = Column(DateTime, default=datetime.utcnow)
     expires_at = Column(DateTime, nullable=True)
@@ -89,6 +104,8 @@ class TradeSignal(Base):
     # Relations
     executed_trade_id = Column(Integer, ForeignKey("executed_trades.id"), nullable=True)
     executed_trade = relationship("ExecutedTrade", back_populates="signal", foreign_keys=[executed_trade_id])
+    market_context = relationship("MarketContext", back_populates="signal", uselist=False)
+    outcome = relationship("SignalOutcome", back_populates="signal", uselist=False)
 
     def __repr__(self) -> str:
         return f"<TradeSignal(id={self.id}, symbol={self.symbol}, direction={self.direction}, status={self.status})>"
@@ -137,12 +154,16 @@ class ExecutedTrade(Base):
     realized_pnl_percent = Column(Float, nullable=True)
     fees_paid = Column(Float, default=0.0)
 
+    # Outcome tracking
+    outcome_id = Column(Integer, ForeignKey("signal_outcomes.id"), nullable=True)
+
     # Timestamps
     opened_at = Column(DateTime, default=datetime.utcnow)
     closed_at = Column(DateTime, nullable=True)
 
     # Relations
     signal = relationship("TradeSignal", back_populates="executed_trade", foreign_keys=[TradeSignal.executed_trade_id])
+    outcome = relationship("SignalOutcome", back_populates="executed_trade")
 
     def __repr__(self) -> str:
         return f"<ExecutedTrade(id={self.id}, symbol={self.symbol}, direction={self.direction}, status={self.status})>"
@@ -188,6 +209,56 @@ class DailyPnL(Base):
 
     def __repr__(self) -> str:
         return f"<DailyPnL(date={self.date.date()}, net_pnl={self.net_pnl})>"
+
+
+class SignalOutcome(Base):
+    """Outcome tracking for all signals (executed, rejected, expired)."""
+    __tablename__ = "signal_outcomes"
+
+    id = Column(Integer, primary_key=True)
+    signal_id = Column(Integer, ForeignKey("trade_signals.id"), nullable=False, unique=True)
+
+    outcome = Column(String(20), default=SignalOutcomeStatus.PENDING)
+    max_profit_pct = Column(Float, nullable=True)
+    max_loss_pct = Column(Float, nullable=True)
+    final_price = Column(Float, nullable=True)
+    window_hours = Column(Integer, default=4)
+
+    resolved_at = Column(DateTime, nullable=True)
+
+    # Relations
+    signal = relationship("TradeSignal", back_populates="outcome", foreign_keys=[signal_id])
+    executed_trade = relationship("ExecutedTrade", back_populates="outcome")
+
+    def __repr__(self) -> str:
+        return f"<SignalOutcome(signal_id={self.signal_id}, outcome={self.outcome})>"
+
+
+class MarketContext(Base):
+    """Market context at the time of signal generation."""
+    __tablename__ = "market_contexts"
+
+    id = Column(Integer, primary_key=True)
+    signal_id = Column(Integer, ForeignKey("trade_signals.id"), nullable=False, unique=True)
+
+    btc_1h_trend = Column(String(20), nullable=True)
+    btc_4h_trend = Column(String(20), nullable=True)
+    funding_rate = Column(Float, nullable=True)
+    funding_annualized = Column(Float, nullable=True)
+
+    # OI and Liquidation data
+    open_interest = Column(Float, nullable=True)
+    oi_change_24h = Column(Float, nullable=True)
+    long_liquidation_4h = Column(Float, nullable=True)  # USD value of long liquidations
+    short_liquidation_4h = Column(Float, nullable=True)  # USD value of short liquidations
+
+    timestamp = Column(DateTime, default=datetime.utcnow)
+
+    # Relations
+    signal = relationship("TradeSignal", back_populates="market_context", foreign_keys=[signal_id])
+
+    def __repr__(self) -> str:
+        return f"<MarketContext(signal_id={self.signal_id}, btc_1h={self.btc_1h_trend})>"
 
 
 class MarketDataCache(Base):
@@ -239,7 +310,7 @@ def get_engine():
         _engine = create_engine(
             config.database_url,
             echo=False,
-            connect_args={"check_same_thread": False} if "sqlite" in config.database_url else {},
+            connect_args={"check_same_thread": False, "timeout": 30} if "sqlite" in config.database_url else {},
         )
     return _engine
 
