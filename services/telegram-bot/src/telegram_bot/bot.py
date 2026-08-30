@@ -1,0 +1,470 @@
+"""Telegram bot implementation."""
+
+import asyncio
+from typing import Optional
+
+import httpx
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+)
+
+from shared.config import get_config
+from shared.database import get_db
+from shared.logger import get_logger
+from shared.models import TradeSignal, SignalStatus, ExecutedTrade, TradeStatus
+
+logger = get_logger(__name__)
+
+
+class TradingTelegramBot:
+    """Telegram bot for trading notifications and control."""
+
+    def __init__(self):
+        self.config = get_config()
+        self.token = self.config.telegram_bot_token
+        self.chat_id = self.config.telegram_chat_id
+        self.application: Optional[Application] = None
+        self.api_base_url = f"http://{self.config.api_host}:{self.config.api_port}"
+
+        if not self.token:
+            logger.warning("Telegram bot token not configured")
+
+    async def start(self):
+        """Start the bot."""
+        if not self.token:
+            logger.error("Cannot start Telegram bot: no token")
+            return
+
+        self.application = Application.builder().token(self.token).build()
+
+        # Add handlers
+        self.application.add_handler(CommandHandler("start", self.cmd_start))
+        self.application.add_handler(CommandHandler("status", self.cmd_status))
+        self.application.add_handler(CommandHandler("signals", self.cmd_signals))
+        self.application.add_handler(CommandHandler("pending", self.cmd_pending))
+        self.application.add_handler(CommandHandler("positions", self.cmd_positions))
+        self.application.add_handler(CommandHandler("report", self.cmd_report))
+        self.application.add_handler(CommandHandler("approved", self.cmd_approved))
+        self.application.add_handler(CommandHandler("rejected", self.cmd_rejected))
+        self.application.add_handler(CommandHandler("missed", self.cmd_missed))
+        self.application.add_handler(CallbackQueryHandler(self.handle_callback))
+
+        # Start polling
+        logger.info("Starting Telegram bot")
+        await self.application.initialize()
+        await self.application.start()
+        await self.application.updater.start_polling()
+
+    async def stop(self):
+        """Stop the bot."""
+        if self.application:
+            await self.application.updater.stop()
+            await self.application.stop()
+            await self.application.shutdown()
+            logger.info("Telegram bot stopped")
+
+    # Command handlers
+
+    async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /start command."""
+        await update.message.reply_text(
+            "🤖 Trading Bot\n\n"
+            "Commands:\n"
+            "/status - account status\n"
+            "/signals - pending signals (list)\n"
+            "/pending - pending signals with buttons\n"
+            "/positions - open positions\n"
+            "/report - overall summary\n"
+            "/approved - approved/executed signals\n"
+            "/rejected - rejected signals with outcomes\n"
+            "/missed - missed profitable signals\n\n"
+            "You will receive notifications for new signals."
+        )
+
+    async def cmd_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /status command."""
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(f"{self.api_base_url}/api/v1/account/status")
+                data = response.json()
+
+            await update.message.reply_text(
+                f"💰 Account Status\n\n"
+                f"Wallet: ${data['wallet_balance']:,.2f} USDT\n"
+                f"Available: ${data['available_balance']:,.2f} USDT\n"
+                f"Unrealized PnL: ${data['unrealized_pnl']:,.2f} USDT"
+            )
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def cmd_signals(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /signals command."""
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    f"{self.api_base_url}/api/v1/signals?status=pending"
+                )
+                signals = response.json()
+
+            if not signals:
+                await update.message.reply_text("No pending signals.")
+                return
+
+            text = f"📊 Pending Signals ({len(signals)}):\n\n"
+            for sig in signals[:10]:  # Show first 10
+                emoji = "🟢" if sig["direction"] == "long" else "🔴"
+                text += (
+                    f"{emoji} #{sig['id']} {sig['symbol']} {sig['direction'].upper()}\n"
+                    f"   Confidence: {sig['confidence_score']:.0f}%\n"
+                    f"   Entry: ${sig['entry_price']:,.4f}\n"
+                    f"   R:R = 1:{sig['risk_reward_ratio']:.1f}\n\n"
+                )
+
+            await update.message.reply_text(text)
+
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def cmd_pending(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /pending command with approve/reject buttons."""
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    f"{self.api_base_url}/api/v1/signals?status=pending"
+                )
+                signals = response.json()
+
+            if not signals:
+                await update.message.reply_text("No pending signals.")
+                return
+
+            for sig in signals[:5]:  # Show first 5 with buttons
+                emoji = "🟢" if sig["direction"] == "long" else "🔴"
+
+                text = (
+                    f"{emoji} Signal #{sig['id']}\n"
+                    f"{sig['symbol']} {sig['direction'].upper()}\n"
+                    f"Confidence: {sig['confidence_score']:.0f}%\n"
+                    f"Entry: ${sig['entry_price']:,.4f}\n"
+                    f"SL: ${sig['stop_loss']:,.4f}\n"
+                    f"TP: ${sig['take_profit']:,.4f}\n"
+                    f"R:R = 1:{sig['risk_reward_ratio']:.1f}"
+                )
+
+                keyboard = [
+                    [
+                        InlineKeyboardButton(
+                            "✅ Approve",
+                            callback_data=f"approve_{sig['id']}"
+                        ),
+                        InlineKeyboardButton(
+                            "❌ Reject",
+                            callback_data=f"reject_{sig['id']}"
+                        ),
+                    ]
+                ]
+                reply_markup = InlineKeyboardMarkup(keyboard)
+
+                await update.message.reply_text(text, reply_markup=reply_markup)
+
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def cmd_positions(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /positions command."""
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    f"{self.api_base_url}/api/v1/positions/open"
+                )
+                positions = response.json()
+
+            if not positions:
+                await update.message.reply_text("No open positions.")
+                return
+
+            text = f"📈 Open Positions ({len(positions)}):\n\n"
+            for pos in positions:
+                emoji = "🟢" if pos["unrealized_pnl"] and pos["unrealized_pnl"] >= 0 else "🔴"
+                pnl = pos["unrealized_pnl"] or 0
+                pnl_pct = pos["unrealized_pnl_percent"] or 0
+
+                text += (
+                    f"{emoji} {pos['symbol']} {pos['direction'].upper()}\n"
+                    f"   Entry: ${pos['entry_price']:,.2f}\n"
+                    f"   Current: ${pos['current_price']:,.2f}\n"
+                    f"   PnL: {pnl:+.2f} USDT ({pnl_pct:+.2f}%)\n"
+                    f"   Leverage: {pos['leverage']}x\n\n"
+                )
+
+            await update.message.reply_text(text)
+
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def cmd_report(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /report command."""
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(f"{self.api_base_url}/api/v1/stats/summary")
+                data = response.json()
+
+            text = "📊 Trading Report\n\n"
+
+            # Signal counts
+            signals = data.get("signals", {})
+            text += "Signals:\n"
+            for status, count in signals.items():
+                text += f"  {status}: {count}\n"
+
+            # Outcomes
+            outcomes = data.get("outcomes", {})
+            if outcomes.get("total", 0) > 0:
+                text += (
+                    f"\nResolved: {outcomes['total']}\n"
+                    f"  ✅ TP: {outcomes['tp_hit']} ({outcomes['tp_hit_pct']}%)\n"
+                    f"  ❌ SL: {outcomes['sl_hit']} ({outcomes['sl_hit_pct']}%)\n"
+                    f"  ⚪ Neutral: {outcomes['neutral']} ({outcomes['neutral_pct']}%)\n"
+                )
+
+            # Trades
+            trades = data.get("trades", {})
+            if trades.get("total_closed", 0) > 0:
+                pnl_emoji = "🟢" if trades.get("total_pnl", 0) >= 0 else "🔴"
+                text += (
+                    f"\nTrades:\n"
+                    f"  Closed: {trades['total_closed']}\n"
+                    f"  Win Rate: {trades['win_rate']}%\n"
+                    f"  Total PnL: {pnl_emoji} {trades['total_pnl']:+.2f} USDT"
+                )
+
+            await update.message.reply_text(text)
+
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def cmd_approved(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /approved command."""
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    f"{self.api_base_url}/api/v1/signals?status=executed&limit=10"
+                )
+                signals = response.json()
+
+            if not signals:
+                await update.message.reply_text("No executed signals.")
+                return
+
+            text = f"✅ Executed Signals ({len(signals)}):\n\n"
+            for sig in signals[:10]:
+                emoji = "🟢" if sig["direction"] == "long" else "🔴"
+                text += (
+                    f"{emoji} #{sig['id']} {sig['symbol']} {sig['direction'].upper()}\n"
+                    f"   Entry: ${sig['entry_price']:,.4f}\n"
+                )
+
+            await update.message.reply_text(text)
+
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def cmd_rejected(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /rejected command."""
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    f"{self.api_base_url}/api/v1/signals?status=rejected&limit=10"
+                )
+                signals = response.json()
+
+            if not signals:
+                await update.message.reply_text("No rejected signals.")
+                return
+
+            text = f"❌ Rejected Signals ({len(signals)}):\n\n"
+            for sig in signals[:10]:
+                emoji = "🟢" if sig["direction"] == "long" else "🔴"
+                text += (
+                    f"{emoji} #{sig['id']} {sig['symbol']} {sig['direction'].upper()}\n"
+                )
+
+            await update.message.reply_text(text)
+
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def cmd_missed(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /missed command."""
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    f"{self.api_base_url}/api/v1/stats/missed"
+                )
+                missed = response.json()
+
+            if not missed:
+                await update.message.reply_text("No missed profitable signals.")
+                return
+
+            total_profit = sum(m.get("max_profit_pct", 0) for m in missed)
+
+            text = f"💔 Missed Profitable Signals ({len(missed)}):\n\n"
+            for m in missed[:10]:
+                emoji = "🟢" if m["direction"] == "long" else "🔴"
+                text += (
+                    f"{emoji} #{m['signal_id']} {m['symbol']} {m['direction'].upper()}\n"
+                    f"   Max Profit: +{m['max_profit_pct']:.2f}%\n"
+                )
+
+            text += f"\nTotal Missed: +{total_profit:.2f}%"
+
+            await update.message.reply_text(text)
+
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle button callbacks."""
+        query = update.callback_query
+        await query.answer()
+
+        data = query.data
+
+        if data.startswith("approve_"):
+            signal_id = int(data.split("_")[1])
+
+            try:
+                async with httpx.AsyncClient() as client:
+                    response = await client.post(
+                        f"{self.api_base_url}/api/v1/signals/{signal_id}/approve"
+                    )
+                    result = response.json()
+
+                if result.get("success"):
+                    await query.edit_message_text(
+                        f"✅ Signal #{signal_id} approved!\n"
+                        f"Trade execution queued."
+                    )
+                else:
+                    await query.edit_message_text(
+                        f"❌ Failed: {result.get('message', 'Unknown error')}"
+                    )
+
+            except Exception as e:
+                await query.edit_message_text(f"❌ Error: {e}")
+
+        elif data.startswith("reject_"):
+            signal_id = int(data.split("_")[1])
+
+            try:
+                async with httpx.AsyncClient() as client:
+                    response = await client.post(
+                        f"{self.api_base_url}/api/v1/signals/{signal_id}/reject"
+                    )
+                    result = response.json()
+
+                if result.get("success"):
+                    await query.edit_message_text(f"❌ Signal #{signal_id} rejected")
+                else:
+                    await query.edit_message_text(
+                        f"❌ Failed: {result.get('message', 'Unknown error')}"
+                    )
+
+            except Exception as e:
+                await query.edit_message_text(f"❌ Error: {e}")
+
+    # Notification methods
+
+    async def notify_signal(self, signal_data: dict):
+        """Send signal notification."""
+        if not self.application or not self.chat_id:
+            return
+
+        emoji = "🟢" if signal_data["direction"] == "long" else "🔴"
+
+        text = (
+            f"🚨 New Signal #{signal_data['signal_id']}\n\n"
+            f"{emoji} {signal_data['symbol']} | {signal_data['direction'].upper()}\n"
+            f"Confidence: {signal_data['confidence']:.1f}%\n\n"
+            f"Entry: ${signal_data['entry_price']:,.4f}\n"
+            f"SL: ${signal_data['stop_loss']:,.4f}\n"
+            f"TP: ${signal_data['take_profit']:,.4f}\n"
+            f"R:R = 1:{signal_data['risk_reward_ratio']:.1f}\n"
+        )
+
+        if signal_data.get("higher_tf_trend"):
+            text += f"\nHigher TF: {signal_data['higher_tf_trend']}"
+
+        if signal_data.get("funding_rate"):
+            text += f"\nFunding: {signal_data['funding_rate']:.4%}"
+
+        keyboard = [
+            [
+                InlineKeyboardButton(
+                    "✅ Approve",
+                    callback_data=f"approve_{signal_data['signal_id']}"
+                ),
+                InlineKeyboardButton(
+                    "❌ Reject",
+                    callback_data=f"reject_{signal_data['signal_id']}"
+                ),
+            ]
+        ]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+
+        try:
+            await self.application.bot.send_message(
+                chat_id=self.chat_id,
+                text=text,
+                reply_markup=reply_markup,
+            )
+        except Exception as e:
+            logger.error("Failed to send notification", error=str(e))
+
+    async def notify_trade_executed(self, trade_data: dict):
+        """Notify about executed trade."""
+        if not self.application or not self.chat_id:
+            return
+
+        text = (
+            f"✅ Trade Executed\n\n"
+            f"Symbol: {trade_data['symbol']}\n"
+            f"Direction: {trade_data['direction'].upper()}\n"
+            f"Entry: ${trade_data['entry_price']:,.2f}\n"
+            f"Size: {trade_data['entry_quantity']:.6f}\n"
+            f"Leverage: {trade_data['leverage']}x"
+        )
+
+        try:
+            await self.application.bot.send_message(
+                chat_id=self.chat_id,
+                text=text,
+            )
+        except Exception as e:
+            logger.error("Failed to send notification", error=str(e))
+
+    async def notify_signals_resolved(self, data: dict):
+        """Notify about resolved signals batch."""
+        if not self.application or not self.chat_id:
+            return
+
+        text = (
+            f"📊 Signals Resolved\n\n"
+            f"Total: {data['resolved_count']}\n"
+            f"✅ TP Hit: {data['tp_hit']}\n"
+            f"❌ SL Hit: {data['sl_hit']}\n"
+            f"⚪ Neutral: {data['neutral']}"
+        )
+
+        try:
+            await self.application.bot.send_message(
+                chat_id=self.chat_id,
+                text=text,
+            )
+        except Exception as e:
+            logger.error("Failed to send notification", error=str(e))

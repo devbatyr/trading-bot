@@ -1,0 +1,372 @@
+"""Binance Futures API client wrapper."""
+
+from typing import Optional
+
+from binance.client import Client
+from binance.enums import *
+from binance.exceptions import BinanceAPIException, BinanceOrderException
+
+from shared.config import get_config
+from shared.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+class BinanceFuturesClient:
+    """Binance Futures API client."""
+
+    def __init__(self, api_key: Optional[str] = None, api_secret: Optional[str] = None):
+        config = get_config()
+        self.api_key = api_key or config.binance_api_key
+        self.api_secret = api_secret or config.binance_api_secret
+        self.testnet = config.binance_testnet
+
+        self.client = Client(
+            api_key=self.api_key,
+            api_secret=self.api_secret,
+            testnet=self.testnet,
+        )
+
+        logger.info(
+            "Binance client initialized",
+            testnet=self.testnet,
+            dry_run=config.dry_run,
+        )
+
+    def get_account_balance(self, asset: str = "USDT") -> dict:
+        """Get account balance for specific asset."""
+        try:
+            account = self.client.futures_account()
+            for balance in account["assets"]:
+                if balance["asset"] == asset:
+                    return {
+                        "asset": asset,
+                        "wallet_balance": float(balance["walletBalance"]),
+                        "available_balance": float(balance["availableBalance"]),
+                        "unrealized_pnl": float(balance["unrealizedProfit"]),
+                        "margin_balance": float(balance["marginBalance"]),
+                    }
+            return {
+                "asset": asset,
+                "wallet_balance": 0.0,
+                "available_balance": 0.0,
+                "unrealized_pnl": 0.0,
+                "margin_balance": 0.0,
+            }
+        except BinanceAPIException as e:
+            logger.error("Failed to get account balance", error=str(e))
+            raise
+
+    def get_klines(
+        self,
+        symbol: str,
+        interval: str = "15m",
+        limit: int = 200,
+        start_time: Optional[int] = None,
+        end_time: Optional[int] = None,
+    ) -> list[dict]:
+        """Get klines/candlestick data.
+
+        Returns list of dicts with: open_time, open, high, low, close, volume, close_time
+        """
+        try:
+            klines = self.client.futures_klines(
+                symbol=symbol,
+                interval=interval,
+                limit=limit,
+                startTime=start_time,
+                endTime=end_time,
+            )
+            return [
+                {
+                    "open_time": k[0],
+                    "open": float(k[1]),
+                    "high": float(k[2]),
+                    "low": float(k[3]),
+                    "close": float(k[4]),
+                    "volume": float(k[5]),
+                    "close_time": k[6],
+                    "quote_volume": float(k[7]),
+                    "trades": k[8],
+                    "taker_buy_volume": float(k[9]),
+                    "taker_buy_quote_volume": float(k[10]),
+                }
+                for k in klines
+            ]
+        except BinanceAPIException as e:
+            logger.error("Failed to get klines", symbol=symbol, error=str(e))
+            raise
+
+    def get_ticker_price(self, symbol: str) -> float:
+        """Get current ticker price."""
+        try:
+            ticker = self.client.futures_symbol_ticker(symbol=symbol)
+            return float(ticker["price"])
+        except BinanceAPIException as e:
+            logger.error("Failed to get ticker price", symbol=symbol, error=str(e))
+            raise
+
+    def get_funding_rate(self, symbol: str) -> dict:
+        """Get current funding rate."""
+        try:
+            funding = self.client.futures_funding_rate(symbol=symbol, limit=1)
+            if funding:
+                return {
+                    "symbol": symbol,
+                    "funding_rate": float(funding[0]["fundingRate"]),
+                    "funding_time": funding[0]["fundingTime"],
+                }
+            return {"symbol": symbol, "funding_rate": 0.0, "funding_time": 0}
+        except BinanceAPIException as e:
+            logger.error("Failed to get funding rate", symbol=symbol, error=str(e))
+            raise
+
+    def get_open_interest(self, symbol: str) -> dict:
+        """Get open interest statistics."""
+        try:
+            oi = self.client.futures_open_interest(symbol=symbol)
+            return {
+                "symbol": symbol,
+                "open_interest": float(oi["openInterest"]),
+                "time": oi["time"],
+            }
+        except BinanceAPIException as e:
+            logger.error("Failed to get open interest", symbol=symbol, error=str(e))
+            raise
+
+    def get_liquidation_orders(
+        self,
+        symbol: Optional[str] = None,
+        start_time: Optional[int] = None,
+        end_time: Optional[int] = None,
+    ) -> list[dict]:
+        """Get liquidation orders."""
+        try:
+            params = {}
+            if symbol:
+                params["symbol"] = symbol
+            if start_time:
+                params["startTime"] = start_time
+            if end_time:
+                params["endTime"] = end_time
+
+            orders = self.client.futures_liquidation_orders(**params)
+            return [
+                {
+                    "symbol": o["symbol"],
+                    "price": float(o["price"]),
+                    "quantity": float(o["qty"]),
+                    "side": o["side"],
+                    "time": o["time"],
+                }
+                for o in orders
+            ]
+        except BinanceAPIException as e:
+            logger.error("Failed to get liquidation orders", error=str(e))
+            raise
+
+    def get_exchange_info(self) -> dict:
+        """Get exchange information including symbols."""
+        try:
+            return self.client.futures_exchange_info()
+        except BinanceAPIException as e:
+            logger.error("Failed to get exchange info", error=str(e))
+            raise
+
+    def set_leverage(self, symbol: str, leverage: int) -> dict:
+        """Set leverage for symbol."""
+        try:
+            result = self.client.futures_change_leverage(
+                symbol=symbol,
+                leverage=leverage,
+            )
+            logger.info("Leverage set", symbol=symbol, leverage=leverage)
+            return result
+        except BinanceAPIException as e:
+            logger.error("Failed to set leverage", symbol=symbol, error=str(e))
+            raise
+
+    def place_market_order(
+        self,
+        symbol: str,
+        side: str,  # BUY or SELL
+        quantity: float,
+        reduce_only: bool = False,
+    ) -> dict:
+        """Place a market order."""
+        config = get_config()
+
+        if config.dry_run:
+            logger.info(
+                "DRY RUN: Market order",
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+            )
+            return {
+                "orderId": "dry-run",
+                "status": "FILLED",
+                "symbol": symbol,
+                "side": side,
+                "executedQty": quantity,
+            }
+
+        try:
+            order = self.client.futures_create_order(
+                symbol=symbol,
+                side=side,
+                type=ORDER_TYPE_MARKET,
+                quantity=quantity,
+                reduceOnly=reduce_only,
+            )
+            logger.info(
+                "Market order placed",
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+                order_id=order["orderId"],
+            )
+            return order
+        except (BinanceAPIException, BinanceOrderException) as e:
+            logger.error("Failed to place market order", symbol=symbol, error=str(e))
+            raise
+
+    def place_stop_loss_order(
+        self,
+        symbol: str,
+        side: str,
+        quantity: float,
+        stop_price: float,
+    ) -> dict:
+        """Place a stop-loss order."""
+        config = get_config()
+
+        if config.dry_run:
+            logger.info(
+                "DRY RUN: Stop loss order",
+                symbol=symbol,
+                side=side,
+                stop_price=stop_price,
+            )
+            return {
+                "orderId": "dry-run-sl",
+                "status": "NEW",
+                "symbol": symbol,
+                "type": "STOP_MARKET",
+            }
+
+        try:
+            order = self.client.futures_create_order(
+                symbol=symbol,
+                side=side,
+                type="STOP_MARKET",
+                quantity=quantity,
+                stopPrice=stop_price,
+                closePosition=True,
+            )
+            logger.info(
+                "Stop loss order placed",
+                symbol=symbol,
+                side=side,
+                stop_price=stop_price,
+                order_id=order["orderId"],
+            )
+            return order
+        except (BinanceAPIException, BinanceOrderException) as e:
+            logger.error("Failed to place stop loss", symbol=symbol, error=str(e))
+            raise
+
+    def place_take_profit_order(
+        self,
+        symbol: str,
+        side: str,
+        quantity: float,
+        stop_price: float,
+    ) -> dict:
+        """Place a take-profit order."""
+        config = get_config()
+
+        if config.dry_run:
+            logger.info(
+                "DRY RUN: Take profit order",
+                symbol=symbol,
+                side=side,
+                stop_price=stop_price,
+            )
+            return {
+                "orderId": "dry-run-tp",
+                "status": "NEW",
+                "symbol": symbol,
+                "type": "TAKE_PROFIT_MARKET",
+            }
+
+        try:
+            order = self.client.futures_create_order(
+                symbol=symbol,
+                side=side,
+                type="TAKE_PROFIT_MARKET",
+                quantity=quantity,
+                stopPrice=stop_price,
+                closePosition=True,
+            )
+            logger.info(
+                "Take profit order placed",
+                symbol=symbol,
+                side=side,
+                stop_price=stop_price,
+                order_id=order["orderId"],
+            )
+            return order
+        except (BinanceAPIException, BinanceOrderException) as e:
+            logger.error("Failed to place take profit", symbol=symbol, error=str(e))
+            raise
+
+    def cancel_order(self, symbol: str, order_id: str) -> dict:
+        """Cancel an order."""
+        try:
+            result = self.client.futures_cancel_order(
+                symbol=symbol,
+                orderId=order_id,
+            )
+            logger.info("Order cancelled", symbol=symbol, order_id=order_id)
+            return result
+        except BinanceAPIException as e:
+            logger.error("Failed to cancel order", symbol=symbol, error=str(e))
+            raise
+
+    def get_position(self, symbol: str) -> Optional[dict]:
+        """Get current position for symbol."""
+        try:
+            positions = self.client.futures_position_information(symbol=symbol)
+            for pos in positions:
+                if pos["symbol"] == symbol:
+                    amt = float(pos["positionAmt"])
+                    if abs(amt) > 0:
+                        return {
+                            "symbol": symbol,
+                            "position_amount": amt,
+                            "entry_price": float(pos["entryPrice"]),
+                            "unrealized_pnl": float(pos["unRealizedProfit"]),
+                            "liquidation_price": float(pos["liquidationPrice"]),
+                            "leverage": int(pos["leverage"]),
+                        }
+            return None
+        except BinanceAPIException as e:
+            logger.error("Failed to get position", symbol=symbol, error=str(e))
+            raise
+
+    def close_position(self, symbol: str) -> dict:
+        """Close position for symbol."""
+        position = self.get_position(symbol)
+        if not position:
+            raise ValueError(f"No open position for {symbol}")
+
+        side = SIDE_SELL if position["position_amount"] > 0 else SIDE_BUY
+        quantity = abs(position["position_amount"])
+
+        return self.place_market_order(
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            reduce_only=True,
+        )

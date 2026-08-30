@@ -1,0 +1,258 @@
+"""Order execution logic."""
+
+from datetime import datetime
+from typing import Optional
+
+from shared.binance_client import BinanceFuturesClient
+from shared.config import get_config
+from shared.database import get_db
+from shared.logger import get_logger
+from shared.models import TradeSignal, ExecutedTrade, TradeStatus, SignalStatus
+
+logger = get_logger(__name__)
+
+
+class OrderExecutor:
+    """Executes trades on Binance Futures."""
+
+    def __init__(self, exchange: Optional[BinanceFuturesClient] = None):
+        self.exchange = exchange or BinanceFuturesClient()
+        self.config = get_config()
+
+    def calculate_position_size(
+        self,
+        symbol: str,
+        entry_price: float,
+        stop_loss: float,
+        account_balance: Optional[float] = None,
+    ) -> float:
+        """Calculate position size based on risk parameters."""
+        try:
+            if account_balance is None:
+                balance = self.exchange.get_account_balance("USDT")
+                account_balance = balance["available_balance"]
+
+            # Risk amount in USDT
+            risk_amount = account_balance * self.config.risk_per_trade
+
+            # Risk per unit
+            risk_per_unit = abs(entry_price - stop_loss)
+
+            if risk_per_unit == 0:
+                logger.warning("Stop loss equals entry price, using default 1%")
+                risk_per_unit = entry_price * 0.01
+
+            # Position size in base asset (BTC, ETH, etc.)
+            position_size = risk_amount / risk_per_unit
+
+            # Get symbol info for precision
+            # Note: This would need exchange_info from Binance client
+            # For now, round to reasonable precision
+            position_size = round(position_size, 3)
+
+            logger.info(
+                "Position sizing calculated",
+                symbol=symbol,
+                risk_amount=risk_amount,
+                position_size=position_size,
+                entry_price=entry_price,
+                stop_loss=stop_loss,
+            )
+
+            return position_size
+
+        except Exception as e:
+            logger.error("Failed to calculate position size", error=str(e))
+            # Fallback to minimum size
+            return 0.001
+
+    def execute_signal(self, signal_id: int) -> Optional[ExecutedTrade]:
+        """Execute a signal: entry + SL + TP orders."""
+        try:
+            with get_db() as db:
+                signal = db.query(TradeSignal).filter(
+                    TradeSignal.id == signal_id
+                ).first()
+
+                if not signal:
+                    logger.error("Signal not found", signal_id=signal_id)
+                    return None
+
+                if signal.status != SignalStatus.APPROVED.value:
+                    logger.warning(
+                        "Signal not approved",
+                        signal_id=signal_id,
+                        status=signal.status,
+                    )
+                    return None
+
+                # Set leverage
+                try:
+                    self.exchange.set_leverage(signal.symbol, signal.leverage or self.config.leverage)
+                except Exception as e:
+                    logger.warning("Failed to set leverage", error=str(e))
+
+                # Calculate position size
+                position_size = self.calculate_position_size(
+                    symbol=signal.symbol,
+                    entry_price=signal.entry_price,
+                    stop_loss=signal.stop_loss,
+                )
+
+                # Determine side
+                side = "BUY" if signal.direction == "long" else "SELL"
+                sl_side = "SELL" if signal.direction == "long" else "BUY"
+
+                # Place entry order
+                logger.info(
+                    "Placing entry order",
+                    signal_id=signal_id,
+                    symbol=signal.symbol,
+                    side=side,
+                    quantity=position_size,
+                )
+
+                entry_order = self.exchange.place_market_order(
+                    symbol=signal.symbol,
+                    side=side,
+                    quantity=position_size,
+                )
+
+                # Place stop loss order
+                logger.info(
+                    "Placing stop loss order",
+                    signal_id=signal_id,
+                    symbol=signal.symbol,
+                    side=sl_side,
+                    stop_price=signal.stop_loss,
+                )
+
+                sl_order = self.exchange.place_stop_loss_order(
+                    symbol=signal.symbol,
+                    side=sl_side,
+                    quantity=position_size,
+                    stop_price=signal.stop_loss,
+                )
+
+                # Place take profit order
+                logger.info(
+                    "Placing take profit order",
+                    signal_id=signal_id,
+                    symbol=signal.symbol,
+                    side=sl_side,
+                    stop_price=signal.take_profit,
+                )
+
+                tp_order = self.exchange.place_take_profit_order(
+                    symbol=signal.symbol,
+                    side=sl_side,
+                    quantity=position_size,
+                    stop_price=signal.take_profit,
+                )
+
+                # Get actual fill price
+                avg_price = float(entry_order.get("avgPrice", signal.entry_price))
+                executed_qty = float(entry_order.get("executedQty", position_size))
+
+                # Calculate margin used
+                margin_used = (avg_price * executed_qty) / (signal.leverage or self.config.leverage)
+
+                # Create trade record
+                trade = ExecutedTrade(
+                    signal_id=signal.id,
+                    symbol=signal.symbol,
+                    direction=signal.direction,
+                    status=TradeStatus.OPEN.value,
+                    entry_order_id=str(entry_order.get("orderId", "unknown")),
+                    entry_price=avg_price,
+                    entry_quantity=executed_qty,
+                    entry_filled_at=datetime.utcnow(),
+                    stop_loss_order_id=str(sl_order.get("orderId", "unknown")),
+                    stop_loss_price=signal.stop_loss,
+                    take_profit_order_id=str(tp_order.get("orderId", "unknown")),
+                    take_profit_price=signal.take_profit,
+                    leverage=signal.leverage or self.config.leverage,
+                    margin_used=margin_used,
+                )
+
+                db.add(trade)
+                db.flush()  # Get ID
+
+                # Update signal status
+                signal.status = SignalStatus.EXECUTED.value
+                signal.executed_at = datetime.utcnow()
+                signal.executed_trade_id = trade.id
+                signal.position_size = executed_qty
+
+                db.commit()
+
+                logger.info(
+                    "Trade executed successfully",
+                    signal_id=signal_id,
+                    trade_id=trade.id,
+                    symbol=signal.symbol,
+                    entry_price=avg_price,
+                )
+
+                return trade
+
+        except Exception as e:
+            logger.error("Failed to execute signal", signal_id=signal_id, error=str(e))
+            return None
+
+    def close_position(self, trade_id: int) -> Optional[dict]:
+        """Close an open position."""
+        try:
+            with get_db() as db:
+                trade = db.query(ExecutedTrade).filter(
+                    ExecutedTrade.id == trade_id,
+                    ExecutedTrade.status == TradeStatus.OPEN.value,
+                ).first()
+
+                if not trade:
+                    logger.error("Open trade not found", trade_id=trade_id)
+                    return None
+
+                # Close via Binance
+                result = self.exchange.close_position(trade.symbol)
+
+                # Get exit price
+                exit_price = float(result.get("avgPrice", 0))
+                exit_qty = float(result.get("executedQty", trade.entry_quantity))
+
+                # Calculate P&L
+                if trade.direction == "long":
+                    realized_pnl = (exit_price - trade.entry_price) * exit_qty
+                else:
+                    realized_pnl = (trade.entry_price - exit_price) * exit_qty
+
+                realized_pnl_percent = (realized_pnl / (trade.entry_price * exit_qty)) * 100
+
+                # Update trade
+                trade.status = TradeStatus.CLOSED.value
+                trade.exit_order_id = str(result.get("orderId", "unknown"))
+                trade.exit_price = exit_price
+                trade.exit_quantity = exit_qty
+                trade.exit_filled_at = datetime.utcnow()
+                trade.realized_pnl = realized_pnl
+                trade.realized_pnl_percent = realized_pnl_percent
+
+                db.commit()
+
+                logger.info(
+                    "Position closed",
+                    trade_id=trade_id,
+                    symbol=trade.symbol,
+                    realized_pnl=realized_pnl,
+                )
+
+                return {
+                    "trade_id": trade_id,
+                    "exit_price": exit_price,
+                    "realized_pnl": realized_pnl,
+                    "realized_pnl_percent": realized_pnl_percent,
+                }
+
+        except Exception as e:
+            logger.error("Failed to close position", trade_id=trade_id, error=str(e))
+            return None

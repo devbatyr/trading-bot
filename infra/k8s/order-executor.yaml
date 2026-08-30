@@ -1,0 +1,34 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-executor
+  namespace: trading
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: order-executor
+  template:
+    metadata:
+      labels:
+        app: order-executor
+    spec:
+      containers:
+        - name: order-executor
+          image: trading/order-executor:latest
+          envFrom:
+            - configMapRef:
+                name: trading-config
+            - secretRef:
+                name: database-secret
+            - secretRef:
+                name: rabbitmq-secret
+            - secretRef:
+                name: trading-secrets
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "250m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"

@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: trading-config
+  namespace: trading
+data:
+  # API Gateway
+  API_HOST: "0.0.0.0"
+  API_PORT: "8000"
+
+  # Service intervals
+  SCAN_INTERVAL_MINUTES: "15"
+  RESOLVE_INTERVAL_MINUTES: "30"
+
+  # Trading settings
+  DRY_RUN: "true"
+  RISK_PER_TRADE: "0.02"
+  LEVERAGE: "3"
+  MAX_POSITIONS: "5"
+  TIMEFRAME: "15m"
+
+  # Signal analysis
+  MIN_CONFIDENCE: "60"
+  SIGNAL_TRACKING_WINDOW_HOURS: "4"
+  HIGHER_TF_ALIGNMENT_BOOST: "15"
+  HIGHER_TF_CONFLICT_PENALTY: "25"
+  FUNDING_THRESHOLD: "0.0001"
+  FUNDING_EXTREME_THRESHOLD: "0.0005"
+
+  # Logging
+  LOG_LEVEL: "INFO"
+  JSON_LOGS: "false"
+
+  # External services (update these with your actual values)
+  # DATABASE_URL: "postgresql://user:pass@host:5432/binance_bot"
+  # RABBITMQ_URL: "amqp://user:pass@host:5672/"
+  # REDIS_URL: "redis://host:6379/0"

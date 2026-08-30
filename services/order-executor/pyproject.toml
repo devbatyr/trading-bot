@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "order-executor"
+version = "0.1.0"
+description = "Order executor service for trading platform"
+requires-python = ">=3.12"
+dependencies = [
+    "trading-shared @ file://../../../shared",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/order_executor"]
+
+[tool.hatch.metadata]
+allow-direct-references = true

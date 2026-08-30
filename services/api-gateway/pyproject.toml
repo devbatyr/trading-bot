@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "api-gateway"
+version = "0.1.0"
+description = "API Gateway for trading platform"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.110.0",
+    "uvicorn[standard]>=0.27.0",
+    "alembic>=1.13.0",
+    "trading-shared @ file://../../../shared",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/api_gateway"]
+
+[tool.hatch.metadata]
+allow-direct-references = true

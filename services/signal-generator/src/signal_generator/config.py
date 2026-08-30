@@ -1,0 +1,35 @@
+"""Service-specific configuration."""
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class ServiceConfig(BaseSettings):
+    """Signal generator service configuration."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Scanning settings
+    scan_interval_minutes: int = 15
+    signal_tracking_window_hours: int = 4
+    min_confidence: float = 60.0
+
+    # Timeframes for analysis
+    primary_timeframe: str = "15m"
+    higher_timeframes: list[str] = ["1h", "4h"]
+
+    # Market filters
+    min_volume_24h: float = 1_000_000
+    max_symbols_to_scan: int = 100
+
+    # Confidence adjustments
+    higher_tf_alignment_boost: float = 15.0
+    higher_tf_conflict_penalty: float = 25.0
+    funding_threshold: float = 0.0001
+    funding_extreme_threshold: float = 0.0005
+
+
+service_config = ServiceConfig()

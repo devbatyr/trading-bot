@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "websocket-service"
+version = "0.1.0"
+description = "WebSocket service for real-time prices"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.110.0",
+    "uvicorn[standard]>=0.27.0",
+    "websocket-client>=1.7.0",
+    "redis>=5.0.0",
+    "trading-shared @ file://../../../shared",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/websocket_service"]
+
+[tool.hatch.metadata]
+allow-direct-references = true

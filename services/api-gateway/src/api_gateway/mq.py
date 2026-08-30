@@ -1,0 +1,43 @@
+"""RabbitMQ publisher for API Gateway."""
+
+import asyncio
+from typing import Optional
+
+from shared.events import SignalApprovedEvent, SignalRejectedEvent
+from shared.logger import get_logger
+from shared.mq import RabbitMQClient
+from shared.mq.constants import (
+    ROUTING_KEY_SIGNAL_APPROVED,
+    ROUTING_KEY_SIGNAL_REJECTED,
+)
+
+logger = get_logger(__name__)
+
+# Global client
+_mq_client: Optional[RabbitMQClient] = None
+
+
+async def get_mq_client() -> RabbitMQClient:
+    """Get or create RabbitMQ client."""
+    global _mq_client
+    if _mq_client is None:
+        _mq_client = RabbitMQClient()
+        await _mq_client.connect()
+        await _mq_client.setup_queues()
+    return _mq_client
+
+
+async def publish_signal_approved(signal_id: int) -> None:
+    """Publish signal approved event."""
+    client = await get_mq_client()
+    event = SignalApprovedEvent(signal_id=signal_id)
+    await client.publish(ROUTING_KEY_SIGNAL_APPROVED, event)
+    logger.info("Published signal approved", signal_id=signal_id)
+
+
+async def publish_signal_rejected(signal_id: int) -> None:
+    """Publish signal rejected event."""
+    client = await get_mq_client()
+    event = SignalRejectedEvent(signal_id=signal_id)
+    await client.publish(ROUTING_KEY_SIGNAL_REJECTED, event)
+    logger.info("Published signal rejected", signal_id=signal_id)
