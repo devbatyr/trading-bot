@@ -14,6 +14,7 @@ class ServiceConfig(BaseSettings):
 
     # Scanning settings
     scan_interval_minutes: int = 15
+    resolve_interval_minutes: int = 30
     signal_tracking_window_hours: int = 4
     min_confidence: float = 60.0
 

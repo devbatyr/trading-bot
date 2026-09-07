@@ -12,6 +12,7 @@ from shared.models import (
     SignalOutcomeStatus,
     ExecutedTrade,
     TradeStatus,
+    DailyPnL,
 )
 from shared.logger import get_logger
 from api_gateway.deps import DBDep
@@ -256,6 +257,3 @@ async def get_daily_performance(db: DBDep, days: int = Query(30, ge=1, le=365)):
         }
         for p in daily_pnl
     ]
-
-
-from shared.models import DailyPnL

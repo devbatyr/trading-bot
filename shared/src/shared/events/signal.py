@@ -74,3 +74,12 @@ class TriggerResolveEvent(BaseEvent):
     event_type: Literal["trigger.resolve"] = "trigger.resolve"
 
     triggered_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class TriggerScanEvent(BaseEvent):
+    """Trigger signal generator to run a market scan immediately."""
+
+    event_type: Literal["trigger.scan"] = "trigger.scan"
+
+    triggered_by: str = "api"
+    triggered_at: datetime = Field(default_factory=datetime.utcnow)

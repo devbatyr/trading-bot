@@ -31,6 +31,7 @@ class Config(BaseSettings):
 
     # Trading settings
     dry_run: bool = True
+    paper_balance: float = 10000.0
     risk_per_trade: float = 0.02
     leverage: int = 3
     max_positions: int = 5
@@ -56,6 +57,8 @@ class Config(BaseSettings):
     # API Gateway
     api_host: str = "0.0.0.0"
     api_port: int = 8000
+    # Base URL for services to reach the API Gateway (e.g. telegram-bot)
+    api_base_url: str = "http://localhost:8000"
 
     # Logging
     log_level: str = "INFO"

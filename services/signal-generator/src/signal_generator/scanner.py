@@ -138,16 +138,16 @@ class MarketScanner:
             return AnalysisResult(
                 symbol=symbol,
                 direction=direction,
-                confidence=confidence,
-                entry_price=entry,
-                stop_loss=sl,
-                take_profit=tp,
-                risk_reward_ratio=rr_ratio,
-                technical_score=technical_score,
+                confidence=float(confidence),
+                entry_price=float(entry),
+                stop_loss=float(sl),
+                take_profit=float(tp),
+                risk_reward_ratio=float(rr_ratio),
+                technical_score=float(technical_score),
                 reasoning=reasoning,
                 indicators=indicators,
                 higher_tf_trend=higher_tf,
-                funding_rate=funding_rate,
+                funding_rate=float(funding_rate) if funding_rate is not None else None,
             )
 
         except Exception as e:
@@ -181,21 +181,36 @@ class MarketScanner:
         # Volume
         vol_sma = ta.sma(volume, length=20)
 
-        return {
-            "rsi": rsi.iloc[-1] if not rsi.empty else 50,
-            "macd": macd["MACD_12_26_9"].iloc[-1] if macd is not None else 0,
-            "macd_signal": macd["MACDs_12_26_9"].iloc[-1] if macd is not None else 0,
-            "macd_hist": macd["MACDh_12_26_9"].iloc[-1] if macd is not None else 0,
-            "ema_20": ema_20.iloc[-1] if not ema_20.empty else close.iloc[-1],
-            "ema_50": ema_50.iloc[-1] if not ema_50.empty else close.iloc[-1],
-            "ema_200": ema_200.iloc[-1] if not ema_200.empty else close.iloc[-1],
-            "bb_upper": bb["BBU_20_2.0"].iloc[-1] if bb is not None else close.iloc[-1],
-            "bb_lower": bb["BBL_20_2.0"].iloc[-1] if bb is not None else close.iloc[-1],
-            "bb_middle": bb["BBM_20_2.0"].iloc[-1] if bb is not None else close.iloc[-1],
-            "atr": atr.iloc[-1] if not atr.empty else 0,
-            "volume_sma": vol_sma.iloc[-1] if not vol_sma.empty else volume.iloc[-1],
-            "current_volume": volume.iloc[-1],
+        # Helper to find a DataFrame column by prefix (pandas-ta naming varies by version)
+        def _col(dframe, prefix: str):
+            for c in dframe.columns:
+                if str(c).startswith(prefix):
+                    return c
+            return None
+
+        # Helper: convert Series value to plain Python float (numpy types break JSON/psycopg)
+        def _f(v):
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                return None
+
+        res = {
+            "rsi": _f(rsi.iloc[-1]) if not rsi.empty else 50.0,
+            "macd": _f(macd[_col(macd, "MACD_")].iloc[-1]) if macd is not None else 0.0,
+            "macd_signal": _f(macd[_col(macd, "MACDs_")].iloc[-1]) if macd is not None else 0.0,
+            "macd_hist": _f(macd[_col(macd, "MACDh_")].iloc[-1]) if macd is not None else 0.0,
+            "ema_20": _f(ema_20.iloc[-1]) if not ema_20.empty else _f(close.iloc[-1]),
+            "ema_50": _f(ema_50.iloc[-1]) if not ema_50.empty else _f(close.iloc[-1]),
+            "ema_200": _f(ema_200.iloc[-1]) if not ema_200.empty else _f(close.iloc[-1]),
+            "bb_upper": _f(bb[_col(bb, "BBU_")].iloc[-1]) if bb is not None else _f(close.iloc[-1]),
+            "bb_lower": _f(bb[_col(bb, "BBL_")].iloc[-1]) if bb is not None else _f(close.iloc[-1]),
+            "bb_middle": _f(bb[_col(bb, "BBM_")].iloc[-1]) if bb is not None else _f(close.iloc[-1]),
+            "atr": _f(atr.iloc[-1]) if not atr.empty else 0.0,
+            "volume_sma": _f(vol_sma.iloc[-1]) if not vol_sma.empty else _f(volume.iloc[-1]),
+            "current_volume": _f(volume.iloc[-1]),
         }
+        return res
 
     def _calculate_technical_score(self, indicators: dict, df: pd.DataFrame) -> float:
         """Calculate technical score 0-100."""
@@ -433,7 +448,7 @@ class MarketScanner:
                     take_profit=result.take_profit,
                     confidence_score=result.confidence,
                     risk_reward_ratio=result.risk_reward_ratio,
-                    technical_score=result.technical_score,
+                    technical_analysis={"technical_score": result.technical_score},
                     ai_reasoning=result.reasoning,
                     indicators=result.indicators,
                     higher_tf_trend=result.higher_tf_trend,

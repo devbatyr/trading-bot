@@ -1,10 +1,12 @@
 """Signal-related models."""
 
+from __future__ import annotations
+
 from datetime import datetime
 from enum import Enum as PyEnum
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import JSON, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from shared.models.base import Base
@@ -161,7 +163,3 @@ class MarketDataCache(Base):
 
     def __repr__(self) -> str:
         return f"<MarketDataCache(symbol={self.symbol}, timeframe={self.timeframe})>"
-
-
-# Import at end to avoid circular imports
-from sqlalchemy import Boolean

@@ -13,9 +13,8 @@ RUN pip install -e /app/shared
 
 # Copy and install service
 COPY services/order-executor/pyproject.toml .
-RUN pip install -e .
-
 COPY services/order-executor/src/ ./src/
+RUN pip install -e .
 
 # Run
 CMD ["python", "-m", "order_executor.main"]

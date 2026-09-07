@@ -12,7 +12,7 @@ from shared.models import (
 )
 from shared.logger import get_logger
 from api_gateway.deps import DBDep
-from api_gateway.mq import publish_signal_approved, publish_signal_rejected
+from api_gateway.mq import publish_signal_approved, publish_signal_rejected, publish_trigger_scan
 
 router = APIRouter()
 logger = get_logger(__name__)
@@ -131,14 +131,20 @@ async def get_signal(signal_id: int, db: DBDep):
 
 @router.post("/scan", response_model=ScanResponse)
 async def scan_market():
-    """Trigger market scan (handled by signal-generator service)."""
-    # The actual scan is performed by signal-generator service via scheduler
-    # This endpoint can be used to trigger an immediate scan via MQ if needed
-    logger.info("Scan requested via API")
-    return ScanResponse(
-        message="Scan scheduled - signal-generator will process",
-        scan_initiated=True,
-    )
+    """Trigger market scan (handled by signal-generator service via RabbitMQ)."""
+    try:
+        await publish_trigger_scan(triggered_by="api")
+        logger.info("Scan triggered via API")
+        return ScanResponse(
+            message="Scan triggered - signal-generator will process and notify",
+            scan_initiated=True,
+        )
+    except Exception as e:
+        logger.error("Failed to trigger scan", error=str(e))
+        return ScanResponse(
+            message=f"Failed to trigger scan: {str(e)}",
+            scan_initiated=False,
+        )
 
 
 @router.post("/{signal_id}/approve", response_model=ActionResponse)

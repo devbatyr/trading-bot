@@ -213,12 +213,17 @@ class OrderExecutor:
                     logger.error("Open trade not found", trade_id=trade_id)
                     return None
 
-                # Close via Binance
-                result = self.exchange.close_position(trade.symbol)
-
-                # Get exit price
-                exit_price = float(result.get("avgPrice", 0))
-                exit_qty = float(result.get("executedQty", trade.entry_quantity))
+                if self.config.dry_run:
+                    # Simulate close at current market price (no real exchange call)
+                    exit_price = float(self.exchange.get_ticker_price(trade.symbol))
+                    exit_qty = float(trade.entry_quantity or 0)
+                    order_id = f"dry-run-close-{trade_id}"
+                else:
+                    # Real close on Binance
+                    result = self.exchange.close_position(trade.symbol)
+                    exit_price = float(result.get("avgPrice", 0))
+                    exit_qty = float(result.get("executedQty", trade.entry_quantity or 0))
+                    order_id = str(result.get("orderId", "unknown"))
 
                 # Calculate P&L
                 if trade.direction == "long":
@@ -226,11 +231,12 @@ class OrderExecutor:
                 else:
                     realized_pnl = (trade.entry_price - exit_price) * exit_qty
 
-                realized_pnl_percent = (realized_pnl / (trade.entry_price * exit_qty)) * 100
+                notional = trade.entry_price * exit_qty
+                realized_pnl_percent = (realized_pnl / notional) * 100 if notional else 0.0
 
                 # Update trade
                 trade.status = TradeStatus.CLOSED.value
-                trade.exit_order_id = str(result.get("orderId", "unknown"))
+                trade.exit_order_id = order_id
                 trade.exit_price = exit_price
                 trade.exit_quantity = exit_qty
                 trade.exit_filled_at = datetime.utcnow()
@@ -248,6 +254,8 @@ class OrderExecutor:
 
                 return {
                     "trade_id": trade_id,
+                    "symbol": trade.symbol,
+                    "direction": trade.direction,
                     "exit_price": exit_price,
                     "realized_pnl": realized_pnl,
                     "realized_pnl_percent": realized_pnl_percent,

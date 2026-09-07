@@ -13,9 +13,8 @@ RUN pip install -e /app/shared
 
 # Copy and install service
 COPY services/websocket-service/pyproject.toml .
-RUN pip install -e .
-
 COPY services/websocket-service/src/ ./src/
+RUN pip install -e .
 
 # Expose port
 EXPOSE 8001

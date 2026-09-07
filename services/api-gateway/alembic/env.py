@@ -7,6 +7,7 @@ from sqlalchemy import engine_from_config, pool
 from alembic import context
 from shared.models.base import Base
 from shared.config import get_config
+import shared.models  # noqa: F401 - import all models to populate metadata
 
 # this is the Alembic Config object
 config = context.config

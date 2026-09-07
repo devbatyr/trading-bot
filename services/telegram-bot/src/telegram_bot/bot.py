@@ -4,7 +4,7 @@ import asyncio
 from typing import Optional
 
 import httpx
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -28,7 +28,7 @@ class TradingTelegramBot:
         self.token = self.config.telegram_bot_token
         self.chat_id = self.config.telegram_chat_id
         self.application: Optional[Application] = None
-        self.api_base_url = f"http://{self.config.api_host}:{self.config.api_port}"
+        self.api_base_url = self.config.api_base_url
 
         if not self.token:
             logger.warning("Telegram bot token not configured")
@@ -51,11 +51,13 @@ class TradingTelegramBot:
         self.application.add_handler(CommandHandler("approved", self.cmd_approved))
         self.application.add_handler(CommandHandler("rejected", self.cmd_rejected))
         self.application.add_handler(CommandHandler("missed", self.cmd_missed))
+        self.application.add_handler(CommandHandler("scan", self.cmd_scan))
         self.application.add_handler(CallbackQueryHandler(self.handle_callback))
 
         # Start polling
         logger.info("Starting Telegram bot")
         await self.application.initialize()
+        await self._set_menu_commands()
         await self.application.start()
         await self.application.updater.start_polling()
 
@@ -67,23 +69,63 @@ class TradingTelegramBot:
             await self.application.shutdown()
             logger.info("Telegram bot stopped")
 
+    async def _set_menu_commands(self):
+        """Register native Telegram menu commands with descriptions."""
+        commands = [
+            BotCommand("start", "ℹ️ Справка и список команд"),
+            BotCommand("status", "💰 Баланс аккаунта"),
+            BotCommand("scan", "🔍 Запустить сканирование рынка"),
+            BotCommand("signals", "📡 Ожидающие сигналы (список)"),
+            BotCommand("pending", "✅/❌ Сигналы с кнопками App/Reject"),
+            BotCommand("positions", "📈 Открытые позиции + закрытие"),
+            BotCommand("report", "📊 Общая сводка и статистика"),
+            BotCommand("approved", "🟢 Исполненные сделки"),
+            BotCommand("rejected", "🔴 Отклонённые сигналы"),
+            BotCommand("missed", "💔 Упущенная прибыль"),
+        ]
+        try:
+            await self.application.bot.set_my_commands(commands)
+            logger.info("Telegram menu commands registered", count=len(commands))
+        except Exception as e:
+            logger.error("Failed to set menu commands", error=str(e))
+
     # Command handlers
 
     async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /start command."""
         await update.message.reply_text(
             "🤖 Trading Bot\n\n"
-            "Commands:\n"
-            "/status - account status\n"
-            "/signals - pending signals (list)\n"
-            "/pending - pending signals with buttons\n"
-            "/positions - open positions\n"
-            "/report - overall summary\n"
-            "/approved - approved/executed signals\n"
-            "/rejected - rejected signals with outcomes\n"
-            "/missed - missed profitable signals\n\n"
-            "You will receive notifications for new signals."
+            "💰 /status — баланс аккаунта\n"
+            "🔍 /scan — запустить сканирование рынка\n"
+            "📡 /signals — ожидающие сигналы (список)\n"
+            "✅ /pending — сигналы с кнопками Approve/Reject\n"
+            "📈 /positions — открытые позиции + кнопка закрытия\n"
+            "📊 /report — общая сводка и статистика\n"
+            "🟢 /approved — исполненные сделки\n"
+            "🔴 /rejected — отклонённые сигналы\n"
+            "💔 /missed — упущенная прибыль\n\n"
+            "Новые сигналы приходят автоматически."
         )
+
+    async def cmd_scan(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /scan command - trigger market scan."""
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(f"{self.api_base_url}/api/v1/signals/scan")
+                data = response.json()
+
+            if data.get("scan_initiated"):
+                await update.message.reply_text(
+                    "🔍 Scan triggered!\n\n"
+                    "Analyzing market now — signals will arrive in Telegram "
+                    "if any setups are found."
+                )
+            else:
+                await update.message.reply_text(
+                    f"❌ Failed to trigger scan: {data.get('message', 'Unknown')}"
+                )
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
 
     async def cmd_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /status command."""
@@ -175,7 +217,7 @@ class TradingTelegramBot:
             await update.message.reply_text(f"❌ Error: {e}")
 
     async def cmd_positions(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle /positions command."""
+        """Handle /positions command - positions with close buttons."""
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.get(
@@ -187,21 +229,35 @@ class TradingTelegramBot:
                 await update.message.reply_text("No open positions.")
                 return
 
-            text = f"📈 Open Positions ({len(positions)}):\n\n"
+            await update.message.reply_text(f"📈 Open Positions ({len(positions)}):")
+
             for pos in positions:
-                emoji = "🟢" if pos["unrealized_pnl"] and pos["unrealized_pnl"] >= 0 else "🔴"
+                emoji = "🟢" if pos["direction"] == "long" else "🔴"
                 pnl = pos["unrealized_pnl"] or 0
                 pnl_pct = pos["unrealized_pnl_percent"] or 0
+                margin = pos.get("margin") or 0
+                notional = pos.get("notional") or 0
 
-                text += (
-                    f"{emoji} {pos['symbol']} {pos['direction'].upper()}\n"
-                    f"   Entry: ${pos['entry_price']:,.2f}\n"
-                    f"   Current: ${pos['current_price']:,.2f}\n"
-                    f"   PnL: {pnl:+.2f} USDT ({pnl_pct:+.2f}%)\n"
-                    f"   Leverage: {pos['leverage']}x\n\n"
+                text = (
+                    f"{emoji} #{pos['id']} {pos['symbol']} {pos['direction'].upper()}\n"
+                    f"Entry: ${pos['entry_price']:,.4f}\n"
+                    f"Order: ${margin:,.2f} (margin) / ${notional:,.2f} (size)\n"
+                    f"Current: ${pos['current_price']:,.2f}\n"
+                    f"PnL: {pnl:+.2f} USDT ({pnl_pct:+.2f}%)\n"
+                    f"Leverage: {pos['leverage']}x"
                 )
 
-            await update.message.reply_text(text)
+                keyboard = [
+                    [
+                        InlineKeyboardButton(
+                            f"🔒 Close {pos['symbol']}",
+                            callback_data=f"close_{pos['id']}",
+                        )
+                    ]
+                ]
+                reply_markup = InlineKeyboardMarkup(keyboard)
+
+                await update.message.reply_text(text, reply_markup=reply_markup)
 
         except Exception as e:
             await update.message.reply_text(f"❌ Error: {e}")
@@ -370,6 +426,28 @@ class TradingTelegramBot:
 
                 if result.get("success"):
                     await query.edit_message_text(f"❌ Signal #{signal_id} rejected")
+                else:
+                    await query.edit_message_text(
+                        f"❌ Failed: {result.get('message', 'Unknown error')}"
+                    )
+
+            except Exception as e:
+                await query.edit_message_text(f"❌ Error: {e}")
+
+        elif data.startswith("close_"):
+            trade_id = int(data.split("_")[1])
+
+            try:
+                async with httpx.AsyncClient() as client:
+                    response = await client.post(
+                        f"{self.api_base_url}/api/v1/positions/{trade_id}/close"
+                    )
+                    result = response.json()
+
+                if result.get("success"):
+                    text = f"🔒 Close requested for position #{trade_id}\n\n"
+                    text += f"{result.get('message', 'order-executor will process')}"
+                    await query.edit_message_text(text)
                 else:
                     await query.edit_message_text(
                         f"❌ Failed: {result.get('message', 'Unknown error')}"

@@ -5,11 +5,14 @@ from shared.events.signal import (
     SignalApprovedEvent,
     SignalRejectedEvent,
     SignalsResolvedEvent,
+    TriggerResolveEvent,
+    TriggerScanEvent,
 )
 from shared.events.trade import (
     TradeExecutedEvent,
     TradeClosedEvent,
     PositionUpdateEvent,
+    ClosePositionRequest,
 )
 from shared.events.base import BaseEvent
 
@@ -19,7 +22,10 @@ __all__ = [
     "SignalApprovedEvent",
     "SignalRejectedEvent",
     "SignalsResolvedEvent",
+    "TriggerResolveEvent",
+    "TriggerScanEvent",
     "TradeExecutedEvent",
     "TradeClosedEvent",
     "PositionUpdateEvent",
+    "ClosePositionRequest",
 ]

@@ -13,9 +13,8 @@ RUN pip install -e /app/shared
 
 # Copy and install service
 COPY services/telegram-bot/pyproject.toml .
-RUN pip install -e .
-
 COPY services/telegram-bot/src/ ./src/
+RUN pip install -e .
 
 # Run
 CMD ["python", "-m", "telegram_bot.main"]

@@ -3,12 +3,14 @@
 import asyncio
 from typing import Optional
 
-from shared.events import SignalApprovedEvent, SignalRejectedEvent
+from shared.events import SignalApprovedEvent, SignalRejectedEvent, TriggerScanEvent, ClosePositionRequest
 from shared.logger import get_logger
 from shared.mq import RabbitMQClient
 from shared.mq.constants import (
     ROUTING_KEY_SIGNAL_APPROVED,
     ROUTING_KEY_SIGNAL_REJECTED,
+    ROUTING_KEY_TRIGGER_SCAN,
+    ROUTING_KEY_POSITION_CLOSE,
 )
 
 logger = get_logger(__name__)
@@ -41,3 +43,19 @@ async def publish_signal_rejected(signal_id: int) -> None:
     event = SignalRejectedEvent(signal_id=signal_id)
     await client.publish(ROUTING_KEY_SIGNAL_REJECTED, event)
     logger.info("Published signal rejected", signal_id=signal_id)
+
+
+async def publish_trigger_scan(triggered_by: str = "api") -> None:
+    """Publish a scan trigger to signal-generator."""
+    client = await get_mq_client()
+    event = TriggerScanEvent(triggered_by=triggered_by)
+    await client.publish(ROUTING_KEY_TRIGGER_SCAN, event)
+    logger.info("Published scan trigger", triggered_by=triggered_by)
+
+
+async def publish_close_request(trade_id: int, requested_by: str = "api") -> None:
+    """Publish a close-position request to order-executor."""
+    client = await get_mq_client()
+    event = ClosePositionRequest(trade_id=trade_id, requested_by=requested_by)
+    await client.publish(ROUTING_KEY_POSITION_CLOSE, event)
+    logger.info("Published close request", trade_id=trade_id, requested_by=requested_by)

@@ -63,6 +63,17 @@ class SignalScheduler:
         except Exception as e:
             logger.error("Scheduled scan failed", error=str(e))
 
+    async def scan_now(self) -> int:
+        """Run a market scan immediately (triggered via RabbitMQ)."""
+        logger.info("Running manual market scan")
+        try:
+            count = await self.scanner.scan_and_publish(self.mq_client)
+            logger.info("Manual scan complete", signals_found=count)
+            return count
+        except Exception as e:
+            logger.error("Manual scan failed", error=str(e))
+            return 0
+
     async def _resolve_trigger_job(self) -> None:
         """Trigger signal resolution."""
         logger.info("Triggering signal resolution")
@@ -81,5 +92,6 @@ class SignalScheduler:
 
     def shutdown(self) -> None:
         """Shutdown the scheduler."""
-        self.scheduler.shutdown(wait=False)
+        if self.scheduler.running:
+            self.scheduler.shutdown(wait=False)
         logger.info("Scheduler shutdown")

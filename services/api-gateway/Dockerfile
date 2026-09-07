@@ -14,9 +14,10 @@ RUN pip install -e /app/shared
 
 # Copy and install service
 COPY services/api-gateway/pyproject.toml .
-RUN pip install -e .
-
 COPY services/api-gateway/src/ ./src/
+COPY services/api-gateway/alembic.ini .
+COPY services/api-gateway/alembic/ ./alembic/
+RUN pip install -e .
 
 # Expose port
 EXPOSE 8000

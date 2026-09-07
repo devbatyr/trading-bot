@@ -13,9 +13,8 @@ RUN pip install -e /app/shared
 
 # Copy and install service
 COPY services/signal-generator/pyproject.toml .
-RUN pip install -e .
-
 COPY services/signal-generator/src/ ./src/
+RUN pip install -e .
 
 # Run
 CMD ["python", "-m", "signal_generator.main"]

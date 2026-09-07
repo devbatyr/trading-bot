@@ -9,7 +9,7 @@ from shared.logger import get_logger, setup_logging
 from shared.mq import (
     get_rabbitmq_client,
     QUEUE_SIGNAL_APPROVED,
-    QUEUE_TRADE_CLOSED,
+    QUEUE_POSITION_CLOSE,
 )
 
 from order_executor.consumer import handle_signal_approved, handle_close_request
@@ -38,7 +38,7 @@ async def main():
         lambda body: handle_signal_approved(body, mq_client),
     )
     await mq_client.subscribe(
-        QUEUE_TRADE_CLOSED,
+        QUEUE_POSITION_CLOSE,
         lambda body: handle_close_request(body, mq_client),
     )
 

@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import func
 from typing import List, Optional
 
 from shared.models import ExecutedTrade, TradeStatus
@@ -27,6 +28,9 @@ class PositionResponse(BaseModel):
     stop_loss_price: Optional[float]
     take_profit_price: Optional[float]
     opened_at: str
+    # Money put into the order (USDT)
+    notional: Optional[float] = None      # entry_price * entry_quantity
+    margin: Optional[float] = None        # notional / leverage
 
     class Config:
         from_attributes = True
@@ -76,6 +80,8 @@ async def list_open_positions(db: DBDep):
         current_price = None
         unrealized_pnl = None
         unrealized_pnl_percent = None
+        notional = (pos.entry_quantity or 0) * (pos.entry_price or 0)
+        margin = notional / pos.leverage if pos.leverage else notional
 
         try:
             current_price = exchange.get_ticker_price(pos.symbol)
@@ -88,8 +94,7 @@ async def list_open_positions(db: DBDep):
                     (pos.entry_price - current_price) / pos.entry_price * 100 * pos.leverage
                 )
             # Approximate unrealized PnL in USDT
-            position_value = pos.entry_quantity * pos.entry_price
-            unrealized_pnl = position_value * unrealized_pnl_percent / 100
+            unrealized_pnl = notional * unrealized_pnl_percent / 100
         except Exception as e:
             logger.warning("Failed to get current price", symbol=pos.symbol, error=str(e))
 
@@ -107,14 +112,16 @@ async def list_open_positions(db: DBDep):
             stop_loss_price=pos.stop_loss_price,
             take_profit_price=pos.take_profit_price,
             opened_at=pos.opened_at.isoformat() if pos.opened_at else None,
+            notional=round(notional, 2),
+            margin=round(margin, 2),
         ))
 
     return result
 
 
 @router.post("/{trade_id}/close", response_model=ClosePositionResponse)
-async def close_position(trade_id: int, request: ClosePositionRequest, db: DBDep):
-    """Close a position by ID."""
+async def close_position(trade_id: int, db: DBDep, request: Optional[ClosePositionRequest] = None):
+    """Request closing a position by ID (executed by order-executor via RabbitMQ)."""
     trade = db.query(ExecutedTrade).filter(
         ExecutedTrade.id == trade_id,
         ExecutedTrade.status == TradeStatus.OPEN.value
@@ -123,43 +130,23 @@ async def close_position(trade_id: int, request: ClosePositionRequest, db: DBDep
     if not trade:
         raise HTTPException(status_code=404, detail="Open position not found")
 
-    # Close via Binance
-    exchange = BinanceFuturesClient()
-
     try:
-        order = exchange.close_position(trade.symbol)
+        from api_gateway.mq import publish_close_request
+        await publish_close_request(trade_id, requested_by="api")
 
-        # Update trade record
-        from datetime import datetime
-        trade.status = TradeStatus.CLOSED.value
-        trade.exit_order_id = str(order.get("orderId", "unknown"))
-        trade.exit_price = float(order.get("avgPrice", 0))
-        trade.exit_quantity = float(order.get("executedQty", 0))
-        trade.closed_at = datetime.utcnow()
-
-        # Calculate PnL
-        if trade.direction == "long":
-            trade.realized_pnl = (trade.exit_price - trade.entry_price) * trade.entry_quantity
-        else:
-            trade.realized_pnl = (trade.entry_price - trade.exit_price) * trade.entry_quantity
-
-        trade.realized_pnl_percent = (trade.realized_pnl / (trade.entry_price * trade.entry_quantity)) * 100
-
-        db.commit()
-
-        logger.info("Position closed", trade_id=trade_id, symbol=trade.symbol, pnl=trade.realized_pnl)
+        logger.info("Close request published", trade_id=trade_id, symbol=trade.symbol)
 
         return ClosePositionResponse(
             success=True,
-            message=f"Position closed for {trade.symbol}",
+            message=f"Close requested for {trade.symbol} - order-executor will process",
             trade_id=trade_id,
-            exit_price=trade.exit_price,
-            realized_pnl=trade.realized_pnl,
+            exit_price=None,
+            realized_pnl=None,
         )
 
     except Exception as e:
-        logger.error("Failed to close position", trade_id=trade_id, error=str(e))
-        raise HTTPException(status_code=500, detail=f"Failed to close position: {str(e)}")
+        logger.error("Failed to publish close request", trade_id=trade_id, error=str(e))
+        raise HTTPException(status_code=500, detail=f"Failed to request close: {str(e)}")
 
 
 @router.get("/history", response_model=List[TradeHistoryResponse])
@@ -220,6 +207,3 @@ async def get_positions_summary(db: DBDep):
         "closed_trades": closed_count,
         "total_realized_pnl": round(total_pnl, 2),
     }
-
-
-from sqlalchemy import func

@@ -7,7 +7,7 @@ import sys
 from shared.config import get_config
 from shared.database import init_db
 from shared.logger import get_logger, setup_logging
-from shared.mq import get_rabbitmq_client
+from shared.mq import get_rabbitmq_client, QUEUE_TRIGGER_SCAN
 
 from signal_generator.scheduler import SignalScheduler
 
@@ -45,6 +45,12 @@ async def main():
     try:
         # Start scheduler
         scheduler.start()
+
+        # Subscribe to manual scan triggers
+        await mq_client.subscribe(
+            QUEUE_TRIGGER_SCAN,
+            lambda body: scheduler.scan_now(),
+        )
         logger.info("Service started successfully")
 
         # Wait for shutdown signal
