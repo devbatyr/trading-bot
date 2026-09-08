@@ -3,7 +3,7 @@
 import asyncio
 from typing import Optional
 
-from shared.events import SignalApprovedEvent, SignalRejectedEvent, TriggerScanEvent, ClosePositionRequest
+from shared.events import SignalApprovedEvent, SignalRejectedEvent, TriggerScanEvent, ClosePositionRequest, ModeChangedEvent
 from shared.logger import get_logger
 from shared.mq import RabbitMQClient
 from shared.mq.constants import (
@@ -11,6 +11,7 @@ from shared.mq.constants import (
     ROUTING_KEY_SIGNAL_REJECTED,
     ROUTING_KEY_TRIGGER_SCAN,
     ROUTING_KEY_POSITION_CLOSE,
+    ROUTING_KEY_MODE_CHANGED,
 )
 
 logger = get_logger(__name__)
@@ -59,3 +60,11 @@ async def publish_close_request(trade_id: int, requested_by: str = "api") -> Non
     event = ClosePositionRequest(trade_id=trade_id, requested_by=requested_by)
     await client.publish(ROUTING_KEY_POSITION_CLOSE, event)
     logger.info("Published close request", trade_id=trade_id, requested_by=requested_by)
+
+
+async def publish_mode_changed(mode: str, source: str, override_until=None) -> None:
+    """Publish a mode changed event."""
+    client = await get_mq_client()
+    event = ModeChangedEvent(mode=mode, source=source, override_until=override_until)
+    await client.publish(ROUTING_KEY_MODE_CHANGED, event)
+    logger.info("Published mode changed", mode=mode, source=source)

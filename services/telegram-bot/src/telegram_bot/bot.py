@@ -52,6 +52,8 @@ class TradingTelegramBot:
         self.application.add_handler(CommandHandler("rejected", self.cmd_rejected))
         self.application.add_handler(CommandHandler("missed", self.cmd_missed))
         self.application.add_handler(CommandHandler("scan", self.cmd_scan))
+        self.application.add_handler(CommandHandler("mode", self.cmd_mode))
+        self.application.add_handler(CommandHandler("close", self.cmd_close))
         self.application.add_handler(CallbackQueryHandler(self.handle_callback))
 
         # Start polling
@@ -73,11 +75,13 @@ class TradingTelegramBot:
         """Register native Telegram menu commands with descriptions."""
         commands = [
             BotCommand("start", "ℹ️ Справка и список команд"),
-            BotCommand("status", "💰 Баланс аккаунта"),
+            BotCommand("status", "💰 Баланс + режим работы"),
+            BotCommand("mode", "🔧 Режим: active / quiet"),
             BotCommand("scan", "🔍 Запустить сканирование рынка"),
             BotCommand("signals", "📡 Ожидающие сигналы (список)"),
             BotCommand("pending", "✅/❌ Сигналы с кнопками App/Reject"),
-            BotCommand("positions", "📈 Открытые позиции + закрытие"),
+            BotCommand("positions", "📈 Все открытые позиции"),
+            BotCommand("close", "🔒 Закрыть позицию /close_123"),
             BotCommand("report", "📊 Общая сводка и статистика"),
             BotCommand("approved", "🟢 Исполненные сделки"),
             BotCommand("rejected", "🔴 Отклонённые сигналы"),
@@ -134,11 +138,20 @@ class TradingTelegramBot:
                 response = await client.get(f"{self.api_base_url}/api/v1/account/status")
                 data = response.json()
 
+            # Fetch current mode
+            async with httpx.AsyncClient() as mode_client:
+                mode_resp = await mode_client.get(f"{self.api_base_url}/api/v1/mode")
+                mode_data = mode_resp.json()
+
+            mode_emoji = "🟢" if mode_data.get("mode") == "active" else "🔇"
+            mode_text = f"{mode_emoji} Mode: {mode_data.get('mode', 'active').upper()}"
+
             await update.message.reply_text(
                 f"💰 Account Status\n\n"
                 f"Wallet: ${data['wallet_balance']:,.2f} USDT\n"
                 f"Available: ${data['available_balance']:,.2f} USDT\n"
-                f"Unrealized PnL: ${data['unrealized_pnl']:,.2f} USDT"
+                f"Unrealized PnL: ${data['unrealized_pnl']:,.2f} USDT\n\n"
+                f"{mode_text}"
             )
         except Exception as e:
             await update.message.reply_text(f"❌ Error: {e}")
@@ -217,7 +230,7 @@ class TradingTelegramBot:
             await update.message.reply_text(f"❌ Error: {e}")
 
     async def cmd_positions(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle /positions command - positions with close buttons."""
+        """Handle /positions command — all positions in one message + close buttons."""
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.get(
@@ -226,40 +239,94 @@ class TradingTelegramBot:
                 positions = response.json()
 
             if not positions:
-                await update.message.reply_text("No open positions.")
+                await update.message.reply_text("📈 No open positions.")
                 return
 
-            await update.message.reply_text(f"📈 Open Positions ({len(positions)}):")
+            # Build text table
+            lines = [f"📈 Open Positions ({len(positions)})\n"]
+            lines.append("<pre>")
+            lines.append(f"{'#':<4} {'Symbol':<10} {'Dir':<5} {'Entry':>12} {'PnL%':>8}")
+            lines.append("-" * 45)
 
             for pos in positions:
-                emoji = "🟢" if pos["direction"] == "long" else "🔴"
-                pnl = pos["unrealized_pnl"] or 0
-                pnl_pct = pos["unrealized_pnl_percent"] or 0
-                margin = pos.get("margin") or 0
-                notional = pos.get("notional") or 0
-
-                text = (
-                    f"{emoji} #{pos['id']} {pos['symbol']} {pos['direction'].upper()}\n"
-                    f"Entry: ${pos['entry_price']:,.4f}\n"
-                    f"Order: ${margin:,.2f} (margin) / ${notional:,.2f} (size)\n"
-                    f"Current: ${pos['current_price']:,.2f}\n"
-                    f"PnL: {pnl:+.2f} USDT ({pnl_pct:+.2f}%)\n"
-                    f"Leverage: {pos['leverage']}x"
+                pnl_pct = pos.get("unrealized_pnl_percent") or 0
+                pnl_str = f"{pnl_pct:+.1f}%"
+                emoji = "🟢" if pnl_pct >= 0 else "🔴"
+                lines.append(
+                    f"{pos['id']:<4} {pos['symbol']:<10} {pos['direction'][:1].upper():<5} "
+                    f"${pos['entry_price']:>10.2f} {emoji}{pnl_str:>7}"
                 )
+            lines.append("</pre>")
+            lines.append("\n🔒 Нажми кнопку с ID позиции для закрытия:")
 
-                keyboard = [
-                    [
-                        InlineKeyboardButton(
-                            f"🔒 Close {pos['symbol']}",
-                            callback_data=f"close_{pos['id']}",
-                        )
-                    ]
-                ]
-                reply_markup = InlineKeyboardMarkup(keyboard)
+            text = "\n".join(lines)
+            if len(text) > 4000:
+                text = text[:4000] + "\n\n... (truncated)"
 
-                await update.message.reply_text(text, reply_markup=reply_markup)
+            # Build close buttons (3 per row)
+            keyboard = []
+            row = []
+            for pos in positions[:12]:  # max 12 positions with buttons
+                row.append(
+                    InlineKeyboardButton(
+                        f"🔒 #{pos['id']}",
+                        callback_data=f"close_{pos['id']}"
+                    )
+                )
+                if len(row) == 3:
+                    keyboard.append(row)
+                    row = []
+            if row:
+                keyboard.append(row)
+
+            reply_markup = InlineKeyboardMarkup(keyboard)
+            await update.message.reply_text(
+                text,
+                reply_markup=reply_markup,
+                parse_mode="HTML"
+            )
 
         except Exception as e:
+            logger.error("cmd_positions failed", error=str(e), exc_info=True)
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def cmd_close(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /close_<id> or /close <id> command."""
+        try:
+            # Parse: /close_123  or  /close 123
+            args = context.args
+            text = update.message.text.strip()
+
+            trade_id = None
+            if text.startswith("/close_"):
+                trade_id = int(text.split("_", 1)[1])
+            elif args and args[0].isdigit():
+                trade_id = int(args[0])
+
+            if not trade_id:
+                await update.message.reply_text(
+                    "Usage: /close_123 or /close 123"
+                )
+                return
+
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    f"{self.api_base_url}/api/v1/positions/{trade_id}/close"
+                )
+                result = response.json()
+
+            if result.get("success"):
+                await update.message.reply_text(
+                    f"🔒 Position #{trade_id} close requested.\n"
+                    f"Order-executor will process it."
+                )
+            else:
+                await update.message.reply_text(
+                    f"❌ Failed: {result.get('message', 'Unknown error')}"
+                )
+
+        except Exception as e:
+            logger.error("cmd_close failed", error=str(e), exc_info=True)
             await update.message.reply_text(f"❌ Error: {e}")
 
     async def cmd_report(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -381,6 +448,64 @@ class TradingTelegramBot:
 
             await update.message.reply_text(text)
 
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def cmd_mode(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /mode command."""
+        args = context.args
+        if not args:
+            # Show current mode
+            try:
+                async with httpx.AsyncClient() as client:
+                    response = await client.get(f"{self.api_base_url}/api/v1/mode")
+                    data = response.json()
+
+                mode = data.get("mode", "active")
+                source = data.get("source", "auto")
+                until = data.get("override_until")
+
+                text = f"🔧 Current Mode: {mode.upper()}\nSource: {source}"
+                if until:
+                    text += f"\nOverride until: {until}"
+                await update.message.reply_text(text)
+            except Exception as e:
+                await update.message.reply_text(f"❌ Error: {e}")
+            return
+
+        new_mode = args[0].lower()
+        if new_mode not in ("active", "quiet"):
+            await update.message.reply_text("Usage: /mode [active|quiet] [hours]")
+            return
+
+        hours = None
+        if len(args) > 1:
+            try:
+                hours = int(args[1])
+            except ValueError:
+                pass
+
+        until = None
+        if hours:
+            from datetime import datetime, timedelta
+            until = datetime.utcnow() + timedelta(hours=hours)
+
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    f"{self.api_base_url}/api/v1/mode",
+                    json={
+                        "mode": new_mode,
+                        "until": until.isoformat() if until else None,
+                    },
+                )
+                data = response.json()
+
+            if data.get("mode") == new_mode:
+                emoji = "🟢" if new_mode == "active" else "🔇"
+                await update.message.reply_text(f"{emoji} Mode set to {new_mode.upper()}")
+            else:
+                await update.message.reply_text("❌ Failed to change mode")
         except Exception as e:
             await update.message.reply_text(f"❌ Error: {e}")
 
@@ -546,3 +671,76 @@ class TradingTelegramBot:
             )
         except Exception as e:
             logger.error("Failed to send notification", error=str(e))
+
+    async def notify_morning_briefing(self, data: dict):
+        """Send morning briefing notification."""
+        if not self.application or not self.chat_id:
+            return
+
+        btc_open = data.get("btc_price_open", 0)
+        btc_close = data.get("btc_price_close", 0)
+        btc_change = data.get("btc_change_pct", 0)
+        change_emoji = "🟢" if btc_change >= 0 else "🔴"
+
+        text = (
+            f"☀️ Morning Briefing\n\n"
+            f"📈 BTC: ${btc_open:,.0f} → ${btc_close:,.0f} "
+            f"({change_emoji} {btc_change:+.2f}%)\n\n"
+        )
+
+        # Top movers
+        movers = data.get("top_movers", [])
+        if movers:
+            text += "🔥 Top Movers:\n"
+            for m in movers:
+                emoji = "🟢" if m["price_change_pct"] >= 0 else "🔴"
+                text += (
+                    f"  {emoji} {m['symbol']}: "
+                    f"{m['price_change_pct']:+.2f}%\n"
+                )
+            text += "\n"
+
+        # Funding spikes
+        funding = data.get("funding_spikes", [])
+        if funding:
+            text += "⚡ Funding Spikes:\n"
+            for f in funding:
+                text += f"  {f['symbol']}: {f['annualized']:.1f}% annualized\n"
+            text += "\n"
+
+        # Liquidations
+        long_liq = data.get("total_long_liquidations", 0)
+        short_liq = data.get("total_short_liquidations", 0)
+        if long_liq > 0 or short_liq > 0:
+            text += (
+                f"💥 Liquidations:\n"
+                f"  🔴 Longs: ${long_liq:,.0f}\n"
+                f"  🟢 Shorts: ${short_liq:,.0f}\n\n"
+            )
+
+        # Structure notes
+        notes = data.get("structure_notes", [])
+        if notes:
+            text += "📐 Market Structure:\n"
+            for note in notes:
+                text += f"  • {note}\n"
+            text += "\n"
+
+        # Potential setups
+        setups = data.get("potential_setups", [])
+        if setups:
+            text += "🎯 Potential Setups:\n"
+            for s in setups:
+                emoji = "🟢" if s["direction"] == "long" else "🔴"
+                text += f"  {emoji} {s['symbol']} {s['direction'].upper()}: {s['reason']}\n"
+            text += "\n"
+
+        text += "Good luck today! 🍀"
+
+        try:
+            await self.application.bot.send_message(
+                chat_id=self.chat_id,
+                text=text,
+            )
+        except Exception as e:
+            logger.error("Failed to send morning briefing", error=str(e))

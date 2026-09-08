@@ -32,5 +32,14 @@ class ServiceConfig(BaseSettings):
     funding_threshold: float = 0.0001
     funding_extreme_threshold: float = 0.0005
 
+    # Market structure scoring
+    market_structure_bonus: float = 10.0
+    liquidation_washout_bonus: float = 15.0
+    oi_funding_combo_bonus: float = 10.0
+    btc_correlation_penalty: float = 10.0
+    btc_correlation_high_threshold: float = 0.7
+    btc_correlation_medium_threshold: float = 0.3
+    swing_window: int = 50
+
 
 service_config = ServiceConfig()

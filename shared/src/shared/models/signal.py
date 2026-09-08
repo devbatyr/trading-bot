@@ -151,6 +151,22 @@ class MarketContext(Base):
         return f"<MarketContext(signal_id={self.signal_id}, btc_1h={self.btc_1h_trend})>"
 
 
+
+
+class SystemState(Base):
+    """Persistent system state (mode, overrides)."""
+    __tablename__ = "system_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(50), nullable=False, unique=True, index=True)
+    value: Mapped[Optional[dict]] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<SystemState(key={self.key}, value={self.value})>"
+
 class MarketDataCache(Base):
     """Cache for market data to reduce API calls."""
     __tablename__ = "market_data_cache"
@@ -160,6 +176,15 @@ class MarketDataCache(Base):
     timeframe: Mapped[str] = mapped_column(String(10), nullable=False)
     data: Mapped[dict] = mapped_column(JSON, nullable=False)
     cached_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    # New columns for overnight analysis
+    price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    volume_24h: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    funding_rate: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    open_interest: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    long_liquidation_4h: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    short_liquidation_4h: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    is_overnight_snapshot: Mapped[bool] = mapped_column(Boolean, default=False)
 
     def __repr__(self) -> str:
         return f"<MarketDataCache(symbol={self.symbol}, timeframe={self.timeframe})>"

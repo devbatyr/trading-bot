@@ -25,3 +25,9 @@ async def handle_signals_resolved(body: dict[str, Any], bot: TradingTelegramBot)
     """Handle signals resolved event."""
     logger.info("Received signals resolved", count=body.get("resolved_count"))
     await bot.notify_signals_resolved(body)
+
+
+async def handle_morning_briefing(body: dict[str, Any], bot: TradingTelegramBot) -> None:
+    """Handle morning briefing event."""
+    logger.info("Received morning briefing")
+    await bot.notify_morning_briefing(body)

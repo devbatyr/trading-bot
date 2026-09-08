@@ -42,6 +42,14 @@ curl http://localhost:8000/api/v1/stats/summary
 
 # Текущая цена (websocket-service)
 curl http://localhost:8001/price/BTCUSDT
+
+# Режим работы
+curl http://localhost:8000/api/v1/mode
+
+# Переключить в quiet
+curl -X POST http://localhost:8000/api/v1/mode \
+  -H "Content-Type: application/json" \
+  -d '{"mode":"quiet"}'
 ```
 
 ## Логи
@@ -107,14 +115,32 @@ docker compose run --rm migrate
 4. Вкладка **Exchanges** - exchange `trading` (topic)
 
 Очереди:
-- `signal.created` - новые сигналы
+- `signal.created` - новые сигналы → telegram-bot
 - `signal.approved` - аппрув → order-executor
+- `trigger.scan` - ручной скан → signal-generator
 - `trigger.resolve` - триггер резолюции → signal-tracker
 - `signals.resolved` - результаты → telegram-bot
 - `trade.executed` - исполнение → telegram-bot
+- `trade.closed` - закрытие позиции → telegram-bot
+- `position.close_request` - запрос закрытия → order-executor
+- `mode.changed` - смена режима → signal-generator
+- `morning.briefing` - утренний отчёт → telegram-bot
+
+## Тестирование через Telegram
+
+Бот регистрирует нативное меню команд (кнопка `Menu` у поля ввода).
+Полный цикл проверки:
+
+1. `/scan` — запустить сканирование рынка
+2. На карточке сигнала нажать `✅ Approve` → откроется позиция
+3. `/positions` — увидеть позиции (Entry, Order, PnL) + кнопка `🔒 Close`
+4. Нажать `🔒 Close` → позиция закрылась
+5. `/report` — сводка по сделкам
 
 ## Ограничения локальной версии
 
-- `DRY_RUN=true` по умолчанию - реальные ордера не исполняются
-- Без Binance ключей сигналы не генерируются (API требует авторизацию даже для klines на futures)
+- `DRY_RUN=true` по умолчанию — реальные ордера не исполняются
+- В dry-run баланс берётся с Binance (сейчас `$0`), поэтому поле `Order`
+  (margin/size) в позициях будет нулевым — это нормально до пополнения
+- Без Binance ключей сигналы не генерируются
 - Telegram отключен без токена

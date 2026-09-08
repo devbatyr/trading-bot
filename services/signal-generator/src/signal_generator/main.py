@@ -7,9 +7,10 @@ import sys
 from shared.config import get_config
 from shared.database import init_db
 from shared.logger import get_logger, setup_logging
-from shared.mq import get_rabbitmq_client, QUEUE_TRIGGER_SCAN
+from shared.mq import get_rabbitmq_client, QUEUE_TRIGGER_SCAN, QUEUE_MODE_CHANGED
 
 from signal_generator.scheduler import SignalScheduler
+from signal_generator.session import TradingSessionManager
 
 logger = get_logger(__name__)
 
@@ -50,6 +51,23 @@ async def main():
         await mq_client.subscribe(
             QUEUE_TRIGGER_SCAN,
             lambda body: scheduler.scan_now(),
+        )
+
+        # Subscribe to mode change events
+        session_mgr = TradingSessionManager()
+
+        async def handle_mode_changed(body):
+            mode = body.get("mode")
+            source = body.get("source", "api")
+            until_str = body.get("override_until")
+            from datetime import datetime
+            until = datetime.fromisoformat(until_str) if until_str else None
+            session_mgr.set_manual_override(mode, source, until)
+            logger.info("Mode changed via MQ", mode=mode, source=source)
+
+        await mq_client.subscribe(
+            QUEUE_MODE_CHANGED,
+            handle_mode_changed,
         )
         logger.info("Service started successfully")
 

@@ -15,6 +15,8 @@ QUEUE_TRADE_EXECUTED = "trade.executed"
 QUEUE_TRADE_CLOSED = "trade.closed"
 QUEUE_POSITION_UPDATE = "position.update"
 QUEUE_POSITION_CLOSE = "position.close_request"
+QUEUE_MODE_CHANGED = "mode.changed"
+QUEUE_MORNING_BRIEFING = "morning.briefing"
 
 # Routing keys
 ROUTING_KEY_SIGNAL_CREATED = "signal.created"
@@ -27,6 +29,8 @@ ROUTING_KEY_TRADE_EXECUTED = "trade.executed"
 ROUTING_KEY_TRADE_CLOSED = "trade.closed"
 ROUTING_KEY_POSITION_UPDATE = "position.update"
 ROUTING_KEY_POSITION_CLOSE = "position.close_request"
+ROUTING_KEY_MODE_CHANGED = "mode.changed"
+ROUTING_KEY_MORNING_BRIEFING = "morning.briefing"
 
 # All queues for setup
 ALL_QUEUES = [
@@ -40,4 +44,6 @@ ALL_QUEUES = [
     QUEUE_TRADE_CLOSED,
     QUEUE_POSITION_UPDATE,
     QUEUE_POSITION_CLOSE,
+    QUEUE_MODE_CHANGED,
+    QUEUE_MORNING_BRIEFING,
 ]

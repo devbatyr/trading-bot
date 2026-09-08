@@ -49,6 +49,12 @@ class Config(BaseSettings):
     scan_interval_minutes: int = 15
     resolve_interval_minutes: int = 30
 
+    # Trading session (UTC+5, Almaty)
+    trading_session_start: str = "09:00"
+    trading_session_end: str = "18:00"
+    trading_timezone: str = "Asia/Almaty"
+    quiet_mode_collect_data: bool = True
+
     # Telegram
     telegram_enabled: bool = False
     telegram_bot_token: Optional[str] = None

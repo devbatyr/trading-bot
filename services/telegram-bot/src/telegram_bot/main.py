@@ -11,6 +11,7 @@ from shared.mq import (
     QUEUE_SIGNAL_CREATED,
     QUEUE_TRADE_EXECUTED,
     QUEUE_SIGNALS_RESOLVED,
+    QUEUE_MORNING_BRIEFING,
 )
 
 from telegram_bot.bot import TradingTelegramBot
@@ -18,6 +19,7 @@ from telegram_bot.consumer import (
     handle_signal_created,
     handle_trade_executed,
     handle_signals_resolved,
+    handle_morning_briefing,
 )
 
 logger = get_logger(__name__)
@@ -54,6 +56,10 @@ async def main():
     await mq_client.subscribe(
         QUEUE_SIGNALS_RESOLVED,
         lambda body: handle_signals_resolved(body, bot),
+    )
+    await mq_client.subscribe(
+        QUEUE_MORNING_BRIEFING,
+        lambda body: handle_morning_briefing(body, bot),
     )
 
     # Setup shutdown handlers

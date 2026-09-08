@@ -36,8 +36,38 @@ GET    /api/v1/signals/counts/by-status
 ```
 GET    /api/v1/positions/open
 GET    /api/v1/positions/history?limit=100
-POST   /api/v1/positions/{id}/close
+POST   /api/v1/positions/{id}/close   # асинхронно: публикует position.close_request
 GET    /api/v1/positions/summary
+```
+
+`/positions/open` возвращает для каждой позиции поля `notional` (полный размер
+позиции в USDT) и `margin` (замороженные деньги = notional / leverage).
+
+`POST /positions/{id}/close` **не закрывает напрямую** — публикует событие
+`position.close_request`, которое исполняет order-executor. Ответ возвращает
+`success=true` сразу (закрытие обрабатывается асинхронно).
+
+### Mode Control
+```
+GET    /api/v1/mode                    # Получить текущий режим (active/quiet)
+POST   /api/v1/mode                    # Установить режим
+```
+
+**POST /api/v1/mode** body:
+```json
+{
+  "mode": "quiet",
+  "until": "2026-09-09T10:00:00Z"   // опционально
+}
+```
+
+Response:
+```json
+{
+  "mode": "quiet",
+  "source": "manual_api",
+  "override_until": "2026-09-09T10:00:00Z"
+}
 ```
 
 ### Stats
@@ -69,7 +99,8 @@ src/api_gateway/
     ├── signals.py    # Signal management
     ├── positions.py  # Position operations
     ├── stats.py      # Statistics
-    └── account.py    # Account info
+    ├── account.py    # Account info
+    └── mode.py       # Trading mode control
 ```
 
 ## Поток данных
@@ -79,7 +110,10 @@ User Request → Router → DB Session → Response
                       ↓
                RabbitMQ (async events)
                       ↓
-            signal-approved → order-executor
+    signal-approved → order-executor (вход в сделку)
+    trigger.scan → signal-generator (ручной скан)
+    position.close_request → order-executor (закрытие)
+    mode.changed → signal-generator (переключение режима)
 ```
 
 ## Миграции БД
@@ -100,8 +134,11 @@ alembic downgrade -1
 ## RabbitMQ Events
 
 **Published:**
-- `signal.approved` → order-executor
+- `signal.approved` → order-executor (вход в сделку)
 - `signal.rejected` → (logging)
+- `trigger.scan` → signal-generator (ручной скан)
+- `position.close_request` → order-executor (закрытие позиции)
+- `mode.changed` → signal-generator (ручное переключение режима)
 
 **Not consumed** (pure REST API)
 

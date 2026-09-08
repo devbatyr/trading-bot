@@ -5,30 +5,31 @@
 ## Архитектура
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                        K3s Cluster                              │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────────┐      │
-│  │  api-gateway │  │   telegram   │  │ signal-generator │      │
-│  │   (REST API) │  │     -bot     │  │   (scheduler)    │      │
-│  └──────┬───────┘  └──────┬───────┘  └────────┬─────────┘      │
-│         │                 │                   │                │
-│         │                 └───────────────────┘                │
-│         │                           │                          │
-│         │                    ┌──────▼───────┐                   │
-│         │                    │   RabbitMQ   │◀── host:5672      │
-│         │                    │   (AMQP)     │                   │
-│         │                    └──────┬───────┘                   │
-│         │                           │                          │
-│         │              ┌────────────┼────────────┐             │
-│         │              ▼            ▼            ▼             │
-│         │      ┌──────────┐ ┌──────────┐ ┌──────────┐        │
-│         │      │ order-   │ │ signal-  │ │websocket │        │
-│         │      │ executor │ │ tracker  │ │ -service │        │
-│         │      └────┬─────┘ └──────────┘ └──────────┘        │
-│         │           │                                        │
-│         └───────────┼──────────────────────────────────────┘
-│                     │                                        │
-└─────────────────────┼────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────┐
+│                          K3s Cluster                                     │
+│                                                                          │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────────────┐           │
+│  │  api-gateway │  │   telegram   │  │   signal-generator   │           │
+│  │   (REST API) │  │     -bot     │  │ (scheduler + scanner)│           │
+│  └──────┬───────┘  └──────┬───────┘  └──────────┬───────────┘           │
+│         │                 │                     │                        │
+│         │                 └─────────────────────┘                        │
+│         │                           │                                    │
+│         │                    ┌──────▼───────┐                             │
+│         │                    │   RabbitMQ   │◀── host:5672               │
+│         │                    │   (AMQP)     │                             │
+│         │                    └──────┬───────┘                             │
+│         │                           │                                    │
+│         │              ┌────────────┼────────────┐                      │
+│         │              ▼            ▼            ▼                       │
+│         │      ┌──────────┐ ┌──────────┐ ┌──────────┐                  │
+│         │      │ order-   │ │ signal-  │ │websocket │                  │
+│         │      │ executor │ │ tracker  │ │ -service │                  │
+│         │      └────┬─────┘ └──────────┘ └──────────┘                  │
+│         │           │                                                  │
+│         └───────────┼──────────────────────────────────────────────┘
+│                     │                                                  │
+└─────────────────────┼──────────────────────────────────────────────────┘
                       │
             ┌─────────▼──────────┐
             │    PostgreSQL      │◀── host:5432
@@ -40,11 +41,19 @@
 | Сервис | Описание | Порт |
 |--------|----------|------|
 | `api-gateway` | REST API для управления | 8000 |
-| `signal-generator` | Сканирование рынка, генерация сигналов | - |
+| `signal-generator` | Сканирование рынка, генерация сигналов, утренний брифинг | - |
 | `signal-tracker` | Резолюция истёкших сигналов | - |
 | `order-executor` | Исполнение ордеров | - |
 | `telegram-bot` | Telegram уведомления и управление | - |
 | `websocket-service` | Real-time цены | 8001 |
+
+### Trading Session Modes
+
+Платформа работает в двух режимах:
+
+- **ACTIVE** (09:00–18:00 UTC+5, Алматы): сканер шлёт сигналы в Telegram
+- **QUIET** (18:00–09:00): сканер собирает данные, но не создаёт сигналы
+- **Ручное управление**: `/mode active|quiet` в Telegram или `POST /api/v1/mode`
 
 ## Быстрый старт
 
@@ -83,6 +92,11 @@ TELEGRAM_CHAT_ID=your_chat_id
 DRY_RUN=true
 RISK_PER_TRADE=0.02
 LEVERAGE=3
+
+# Trading Session (UTC+5, Almaty)
+TRADING_SESSION_START=09:00
+TRADING_SESSION_END=18:00
+TRADING_TIMEZONE=Asia/Almaty
 EOF
 ```
 
@@ -109,23 +123,27 @@ kubectl apply -f infra/k8s/secrets.yaml  # Обновите значения п�
 kubectl apply -f infra/k8s/
 ```
 
-### 5. Проверка
+### 5. Локальная разработка (Docker Compose)
 
 ```bash
-# Проверить поды
-kubectl get pods -n trading
+# Поднять всё
+docker compose up -d --build
 
-# Логи сервиса
-kubectl logs -n trading -l app=api-gateway
+# Проверить статус
+docker compose ps
 
-# Порт-форвардинг для тестирования
-kubectl port-forward -n trading svc/api-gateway 8080:80
+# Логи
+docker compose logs -f signal-generator
 ```
 
 ## API Endpoints
 
-### Signals
+### Health
+```bash
+curl http://localhost:8080/health
+```
 
+### Signals
 ```bash
 # Получить список сигналов
 curl http://localhost:8080/api/v1/signals?status=pending
@@ -135,10 +153,12 @@ curl -X POST http://localhost:8080/api/v1/signals/1/approve
 
 # Реджект сигнала
 curl -X POST http://localhost:8080/api/v1/signals/1/reject
+
+# Триггер скана
+curl -X POST http://localhost:8080/api/v1/signals/scan
 ```
 
 ### Positions
-
 ```bash
 # Открытые позиции
 curl http://localhost:8080/api/v1/positions/open
@@ -147,8 +167,23 @@ curl http://localhost:8080/api/v1/positions/open
 curl -X POST http://localhost:8080/api/v1/positions/1/close
 ```
 
-### Stats
+### Mode Control
+```bash
+# Получить текущий режим
+curl http://localhost:8080/api/v1/mode
 
+# Переключить в quiet
+curl -X POST http://localhost:8080/api/v1/mode \
+  -H "Content-Type: application/json" \
+  -d '{"mode":"quiet"}'
+
+# Переключить в active
+curl -X POST http://localhost:8080/api/v1/mode \
+  -H "Content-Type: application/json" \
+  -d '{"mode":"active"}'
+```
+
+### Stats
 ```bash
 # Общая статистика
 curl http://localhost:8080/api/v1/stats/summary
@@ -156,6 +191,22 @@ curl http://localhost:8080/api/v1/stats/summary
 # Точность сигналов
 curl http://localhost:8080/api/v1/stats/accuracy
 ```
+
+## Telegram Команды
+
+| Команда | Описание |
+|---------|----------|
+| `/start` | Справка |
+| `/status` | Баланс + текущий режим |
+| `/mode [active\|quiet] [hours]` | Управление режимом |
+| `/scan` | Запустить сканирование |
+| `/signals` | Ожидающие сигналы |
+| `/pending` | Сигналы с кнопками Approve/Reject |
+| `/positions` | Все открытые позиции + кнопки закрытия |
+| `/report` | Сводка и статистика |
+| `/approved` | Исполненные сделки |
+| `/rejected` | Отклонённые сигналы |
+| `/missed` | Упущенная прибыль |
 
 ## Разработка
 
@@ -169,6 +220,7 @@ pip install -e .
 # Запуск API Gateway
 cd services/api-gateway
 pip install -e .
+alembic upgrade head
 uvicorn api_gateway.main:app --reload
 
 # Запуск Signal Generator
@@ -191,8 +243,8 @@ alembic upgrade head
 binance-trading-platform/
 ├── shared/                    # Общие библиотеки
 │   ├── src/shared/
-│   │   ├── models/           # SQLAlchemy модели
-│   │   ├── events/           # Pydantic события
+│   │   ├── models/           # SQLAlchemy модели (TradeSignal, ExecutedTrade, SystemState, ...)
+│   │   ├── events/           # Pydantic события (SignalCreatedEvent, ModeChangedEvent, MorningBriefingEvent)
 │   │   ├── mq/               # RabbitMQ клиент
 │   │   ├── binance_client.py
 │   │   ├── config.py
@@ -200,8 +252,8 @@ binance-trading-platform/
 │   │   └── logger.py
 │   └── pyproject.toml
 ├── services/
-│   ├── api-gateway/          # REST API
-│   ├── signal-generator/     # Сканер рынка
+│   ├── api-gateway/          # REST API + mode control
+│   ├── signal-generator/     # Сканер рынка + TradingSessionManager + MorningBriefingBuilder
 │   ├── signal-tracker/       # Резолюция сигналов
 │   ├── order-executor/       # Исполнение ордеров
 │   ├── telegram-bot/         # Telegram бот
@@ -231,6 +283,9 @@ binance-trading-platform/
 | `LEVERAGE` | Плечо | `3` |
 | `SCAN_INTERVAL_MINUTES` | Интервал сканирования | `15` |
 | `TELEGRAM_ENABLED` | Telegram бот | `false` |
+| `TRADING_SESSION_START` | Начало торговой сессии | `09:00` |
+| `TRADING_SESSION_END` | Конец торговой сессии | `18:00` |
+| `TRADING_TIMEZONE` | Часовой пояс | `Asia/Almaty` |
 
 ## Лицензия
 

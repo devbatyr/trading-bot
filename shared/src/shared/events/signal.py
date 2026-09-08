@@ -83,3 +83,28 @@ class TriggerScanEvent(BaseEvent):
 
     triggered_by: str = "api"
     triggered_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class ModeChangedEvent(BaseEvent):
+    """Emitted when trading mode is changed manually or automatically."""
+    event_type: Literal["mode.changed"] = "mode.changed"
+    mode: str
+    source: str
+    override_until: Optional[datetime] = None
+    changed_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class MorningBriefingEvent(BaseEvent):
+    """Emitted by signal-generator when morning briefing is ready."""
+    event_type: Literal["morning.briefing"] = "morning.briefing"
+
+    btc_price_open: float
+    btc_price_close: float
+    btc_change_pct: float
+    top_movers: list
+    funding_spikes: list
+    total_long_liquidations: float
+    total_short_liquidations: float
+    structure_notes: list
+    potential_setups: list
+    generated_at: datetime = Field(default_factory=datetime.utcnow)

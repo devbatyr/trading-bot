@@ -1,6 +1,7 @@
 """Database models."""
 
 from shared.models.signal import (
+    SystemState,
     SignalStatus,
     TradeDirection,
     TradeSignal,
@@ -31,5 +32,6 @@ __all__ = [
     "MarketContext",
     "MarketDataCache",
     "DailyPnL",
+    "SystemState",
     "UserSettings",
 ]

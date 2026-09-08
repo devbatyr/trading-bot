@@ -123,6 +123,13 @@ class BinanceFuturesClient:
 
     def get_open_interest(self, symbol: str) -> dict:
         """Get open interest statistics."""
+        config = get_config()
+        if config.dry_run:
+            return {
+                "symbol": symbol,
+                "open_interest": 1000000.0,
+                "time": 0,
+            }
         try:
             oi = self.client.futures_open_interest(symbol=symbol)
             return {
@@ -141,6 +148,9 @@ class BinanceFuturesClient:
         end_time: Optional[int] = None,
     ) -> list[dict]:
         """Get liquidation orders."""
+        config = get_config()
+        if config.dry_run:
+            return []
         try:
             params = {}
             if symbol:
