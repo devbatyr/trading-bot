@@ -24,7 +24,12 @@ class ServiceConfig(BaseSettings):
 
     # Market filters
     min_volume_24h: float = 1_000_000
-    max_symbols_to_scan: int = 100
+    max_symbols_to_scan: int = 50
+    watchlist: list[str] = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+
+    # Confluence and Risk
+    min_confluence: int = 4
+    min_risk_reward: float = 2.0
 
     # Confidence adjustments
     higher_tf_alignment_boost: float = 15.0

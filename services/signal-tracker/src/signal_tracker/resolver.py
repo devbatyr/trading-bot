@@ -162,9 +162,9 @@ class SignalResolver:
                     outcome = SignalOutcomeStatus.NEUTRAL.value
                 elif (signal.direction == "long" and final_price > entry) or \
                      (signal.direction == "short" and final_price < entry):
-                    outcome = "positive"  # Not in enum but useful
+                    outcome = SignalOutcomeStatus.TP_HIT.value
                 else:
-                    outcome = "negative"
+                    outcome = SignalOutcomeStatus.SL_HIT.value
 
             return ResolutionResult(
                 signal_id=signal.id,

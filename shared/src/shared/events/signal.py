@@ -44,6 +44,9 @@ class SignalApprovedEvent(BaseEvent):
     signal_id: int
     approved_at: datetime = Field(default_factory=datetime.utcnow)
     approved_by: str = "telegram"  # telegram, auto, api
+    telegram_user_id: Optional[int] = None
+    telegram_username: Optional[str] = None
+    reaction_time_seconds: Optional[int] = None
 
 
 class SignalRejectedEvent(BaseEvent):
@@ -54,6 +57,10 @@ class SignalRejectedEvent(BaseEvent):
     signal_id: int
     rejected_at: datetime = Field(default_factory=datetime.utcnow)
     rejected_by: str = "telegram"
+    telegram_user_id: Optional[int] = None
+    telegram_username: Optional[str] = None
+    reject_reason: Optional[str] = None
+    reaction_time_seconds: Optional[int] = None
 
 
 class SignalsResolvedEvent(BaseEvent):

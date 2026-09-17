@@ -1,6 +1,6 @@
 """Trading session management: ACTIVE vs QUIET mode with timezone support."""
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -54,7 +54,13 @@ class TradingSessionManager:
                 # If manual override with expiry
                 if override_until and source in ("manual_api", "manual_telegram"):
                     until = datetime.fromisoformat(override_until)
-                    if until > datetime.utcnow():
+                    if until.tzinfo is None:
+                        until = until.replace(tzinfo=timezone.utc)
+                    else:
+                        until = until.astimezone(timezone.utc)
+
+                    now_utc = datetime.now(timezone.utc)
+                    if until > now_utc:
                         return state.value.get("mode", "active")
                     # Expired — clear override
                     self._clear_override(db)
@@ -92,24 +98,34 @@ class TradingSessionManager:
         return time(hour, minute)
 
     def calculate_expires_at(self, created_at: datetime) -> datetime:
-        """Calculate signal expiry: min(created_at + 4h, end of trading day)."""
-        tz_created = created_at.replace(tzinfo=None)
-        four_hours = tz_created + timedelta(hours=4)
+        """Calculate signal expiry: min(created_at + 4h, end of trading day in local tz), returned in UTC."""
+        if created_at.tzinfo is None:
+            created_at_utc = created_at.replace(tzinfo=timezone.utc)
+        else:
+            created_at_utc = created_at.astimezone(timezone.utc)
 
-        # End of trading day at 18:00 in configured timezone
-        end_of_day = tz_created.replace(
-            hour=self._parse_time(self.config.trading_session_end).hour,
-            minute=self._parse_time(self.config.trading_session_end).minute,
+        # Convert to configured local timezone (e.g. Asia/Almaty)
+        created_at_local = created_at_utc.astimezone(self.tz)
+        session_end_time = self._parse_time(self.config.trading_session_end)
+
+        end_of_day_local = created_at_local.replace(
+            hour=session_end_time.hour,
+            minute=session_end_time.minute,
             second=0,
             microsecond=0,
         )
 
-        # If created before trading end, cap at end of day
-        if tz_created < end_of_day:
-            return min(four_hours, end_of_day)
+        four_hours_local = created_at_local + timedelta(hours=4)
 
-        # If created after trading hours (shouldn't happen in active mode)
-        return four_hours
+        # If created before trading end, cap at end of trading day
+        if created_at_local < end_of_day_local:
+            target_expiry_local = min(four_hours_local, end_of_day_local)
+        else:
+            # If created after trading hours
+            target_expiry_local = four_hours_local
+
+        # Return as naive UTC datetime (standard in DB DateTime columns)
+        return target_expiry_local.astimezone(timezone.utc).replace(tzinfo=None)
 
     def set_manual_override(self, mode: str, source: str, until: Optional[datetime] = None) -> None:
         """Set manual mode override."""

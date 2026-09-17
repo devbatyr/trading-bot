@@ -18,6 +18,7 @@ from shared.models.outcome import (
     SignalOutcome,
 )
 from shared.models.user import UserSettings
+from shared.models.trader_action import TraderAction
 
 __all__ = [
     # Enums
@@ -34,4 +35,5 @@ __all__ = [
     "DailyPnL",
     "SystemState",
     "UserSettings",
+    "TraderAction",
 ]

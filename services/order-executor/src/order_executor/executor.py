@@ -200,7 +200,13 @@ class OrderExecutor:
             logger.error("Failed to execute signal", signal_id=signal_id, error=str(e))
             return None
 
-    def close_position(self, trade_id: int) -> Optional[dict]:
+    def close_position(
+        self,
+        trade_id: int,
+        close_reason: Optional[str] = None,
+        closed_by_user_id: Optional[int] = None,
+        manually_closed: bool = False,
+    ) -> Optional[dict]:
         """Close an open position."""
         try:
             with get_db() as db:
@@ -242,6 +248,9 @@ class OrderExecutor:
                 trade.exit_filled_at = datetime.utcnow()
                 trade.realized_pnl = realized_pnl
                 trade.realized_pnl_percent = realized_pnl_percent
+                trade.manually_closed = manually_closed
+                trade.close_reason = close_reason
+                trade.closed_by_user_id = closed_by_user_id
 
                 db.commit()
 
@@ -254,6 +263,7 @@ class OrderExecutor:
 
                 return {
                     "trade_id": trade_id,
+                    "signal_id": trade.signal_id,
                     "symbol": trade.symbol,
                     "direction": trade.direction,
                     "exit_price": exit_price,

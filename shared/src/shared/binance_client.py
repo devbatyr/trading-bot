@@ -1,7 +1,7 @@
-"""Binance Futures API client wrapper."""
-
+import asyncio
 from typing import Optional
 
+import httpx
 from binance.client import Client
 from binance.enums import *
 from binance.exceptions import BinanceAPIException, BinanceOrderException
@@ -380,3 +380,164 @@ class BinanceFuturesClient:
             quantity=quantity,
             reduce_only=True,
         )
+
+
+class AsyncBinanceFuturesClient:
+    """Non-blocking asynchronous Binance Futures API client using httpx."""
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        api_secret: Optional[str] = None,
+        max_concurrency: int = 15,
+        timeout: float = 10.0,
+    ):
+        config = get_config()
+        self.api_key = api_key or config.binance_api_key
+        self.api_secret = api_secret or config.binance_api_secret
+        self.testnet = config.binance_testnet
+        self.dry_run = config.dry_run
+
+        self.base_url = (
+            "https://testnet.binancefuture.com"
+            if self.testnet
+            else "https://fapi.binance.com"
+        )
+        self.semaphore = asyncio.Semaphore(max_concurrency)
+        headers = {
+            "X-MBX-APIKEY": self.api_key,
+            "User-Agent": "TradingPlatform/1.0",
+        }
+        self.client = httpx.AsyncClient(
+            base_url=self.base_url,
+            headers=headers,
+            timeout=timeout,
+            limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
+        )
+
+    async def close(self) -> None:
+        """Close client session."""
+        await self.client.aclose()
+
+    async def get_exchange_info(self) -> dict:
+        """Get exchange info asynchronously."""
+        async with self.semaphore:
+            r = await self.client.get("/fapi/v1/exchangeInfo")
+            r.raise_for_status()
+            return r.json()
+
+    async def get_24hr_tickers(self) -> list[dict]:
+        """Get all 24hr tickers in a single non-blocking call."""
+        async with self.semaphore:
+            r = await self.client.get("/fapi/v1/ticker/24hr")
+            r.raise_for_status()
+            return r.json()
+
+    async def get_klines(
+        self,
+        symbol: str,
+        interval: str = "15m",
+        limit: int = 200,
+        start_time: Optional[int] = None,
+        end_time: Optional[int] = None,
+    ) -> list[dict]:
+        """Get candlestick data asynchronously."""
+        params = {"symbol": symbol, "interval": interval, "limit": limit}
+        if start_time:
+            params["startTime"] = start_time
+        if end_time:
+            params["endTime"] = end_time
+
+        async with self.semaphore:
+            r = await self.client.get("/fapi/v1/klines", params=params)
+            r.raise_for_status()
+            klines = r.json()
+
+        return [
+            {
+                "open_time": k[0],
+                "open": float(k[1]),
+                "high": float(k[2]),
+                "low": float(k[3]),
+                "close": float(k[4]),
+                "volume": float(k[5]),
+                "close_time": k[6],
+                "quote_volume": float(k[7]),
+                "trades": k[8],
+                "taker_buy_volume": float(k[9]),
+                "taker_buy_quote_volume": float(k[10]),
+            }
+            for k in klines
+        ]
+
+    async def get_funding_rate(self, symbol: str) -> dict:
+        """Get current funding rate asynchronously."""
+        async with self.semaphore:
+            r = await self.client.get("/fapi/v1/premiumIndex", params={"symbol": symbol})
+            r.raise_for_status()
+            data = r.json()
+            return {
+                "symbol": symbol,
+                "funding_rate": float(data.get("lastFundingRate", 0.0)),
+                "funding_time": data.get("nextFundingTime"),
+            }
+
+    async def get_open_interest(self, symbol: str) -> dict:
+        """Get open interest asynchronously."""
+        try:
+            async with self.semaphore:
+                r = await self.client.get("/fapi/v1/openInterest", params={"symbol": symbol})
+                if r.status_code == 200:
+                    data = r.json()
+                    return {
+                        "symbol": symbol,
+                        "open_interest": float(data.get("openInterest", 0.0)),
+                    }
+        except Exception:
+            pass
+        return {"symbol": symbol, "open_interest": 0.0}
+
+    async def get_ticker_price(self, symbol: str) -> float:
+        """Get ticker price asynchronously."""
+        async with self.semaphore:
+            r = await self.client.get("/fapi/v1/ticker/price", params={"symbol": symbol})
+            r.raise_for_status()
+            return float(r.json().get("price", 0.0))
+
+    async def get_liquidation_orders(
+        self,
+        symbol: Optional[str] = None,
+        start_time: Optional[int] = None,
+        end_time: Optional[int] = None,
+        limit: int = 50,
+    ) -> list[dict]:
+        """Get recent liquidation orders asynchronously."""
+        if self.dry_run:
+            return []
+        params = {"limit": limit}
+        if symbol:
+            params["symbol"] = symbol
+        if start_time:
+            params["startTime"] = start_time
+        if end_time:
+            params["endTime"] = end_time
+
+        try:
+            async with self.semaphore:
+                r = await self.client.get("/fapi/v1/allForceOrders", params=params)
+                if r.status_code == 200:
+                    data = r.json()
+                    return [
+                        {
+                            "symbol": o.get("symbol"),
+                            "price": float(o.get("price", 0.0)),
+                            "quantity": float(o.get("origQty", o.get("qty", 0.0))),
+                            "side": o.get("side", ""),
+                            "time": o.get("time"),
+                        }
+                        for o in data
+                    ]
+        except Exception:
+            pass
+        return []
+

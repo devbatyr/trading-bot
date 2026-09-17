@@ -510,11 +510,14 @@ class TradingTelegramBot:
             await update.message.reply_text(f"❌ Error: {e}")
 
     async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle button callbacks."""
+        """Handle button callbacks with reason collection."""
         query = update.callback_query
         await query.answer()
 
         data = query.data
+        user = query.from_user
+        user_id = user.id if user else None
+        username = user.username or (user.first_name if user else "user")
 
         if data.startswith("approve_"):
             signal_id = int(data.split("_")[1])
@@ -522,13 +525,17 @@ class TradingTelegramBot:
             try:
                 async with httpx.AsyncClient() as client:
                     response = await client.post(
-                        f"{self.api_base_url}/api/v1/signals/{signal_id}/approve"
+                        f"{self.api_base_url}/api/v1/signals/{signal_id}/approve",
+                        json={
+                            "telegram_user_id": user_id,
+                            "telegram_username": username,
+                        },
                     )
                     result = response.json()
 
                 if result.get("success"):
                     await query.edit_message_text(
-                        f"✅ Signal #{signal_id} approved!\n"
+                        f"✅ Signal #{signal_id} approved by @{username}!\n"
                         f"Trade execution queued."
                     )
                 else:
@@ -542,15 +549,60 @@ class TradingTelegramBot:
         elif data.startswith("reject_"):
             signal_id = int(data.split("_")[1])
 
+            # Present rejection reason keyboard (TASK-2.3)
+            keyboard = [
+                [
+                    InlineKeyboardButton("📊 Слабый сетап", callback_data=f"rr_{signal_id}_weak_setup"),
+                    InlineKeyboardButton("↕️ Плохой R:R", callback_data=f"rr_{signal_id}_bad_rr"),
+                ],
+                [
+                    InlineKeyboardButton("🔄 Не то направление", callback_data=f"rr_{signal_id}_wrong_dir"),
+                    InlineKeyboardButton("📰 Новости", callback_data=f"rr_{signal_id}_news"),
+                ],
+                [
+                    InlineKeyboardButton("💰 Уже в позиции", callback_data=f"rr_{signal_id}_in_position"),
+                    InlineKeyboardButton("🤷 Интуиция", callback_data=f"rr_{signal_id}_intuition"),
+                ],
+                [
+                    InlineKeyboardButton("⚡ Без причины", callback_data=f"rr_{signal_id}_none"),
+                    InlineKeyboardButton("↩️ Отмена", callback_data=f"can_rej_{signal_id}"),
+                ],
+            ]
+            await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(keyboard))
+
+        elif data.startswith("rr_"):
+            parts = data.split("_", 2)
+            signal_id = int(parts[1])
+            reason = parts[2]
+
+            reason_labels = {
+                "weak_setup": "📊 Слабый сетап",
+                "bad_rr": "↕️ Плохой R:R",
+                "wrong_dir": "🔄 Не то направление",
+                "news": "📰 Новости",
+                "in_position": "💰 Уже в позиции",
+                "intuition": "🤷 Интуиция",
+                "none": "⚡ Без причины",
+            }
+            reason_label = reason_labels.get(reason, reason)
+
             try:
                 async with httpx.AsyncClient() as client:
                     response = await client.post(
-                        f"{self.api_base_url}/api/v1/signals/{signal_id}/reject"
+                        f"{self.api_base_url}/api/v1/signals/{signal_id}/reject",
+                        json={
+                            "reject_reason": reason,
+                            "telegram_user_id": user_id,
+                            "telegram_username": username,
+                        },
                     )
                     result = response.json()
 
                 if result.get("success"):
-                    await query.edit_message_text(f"❌ Signal #{signal_id} rejected")
+                    await query.edit_message_text(
+                        f"❌ Signal #{signal_id} rejected by @{username}\n"
+                        f"Причина: {reason_label}"
+                    )
                 else:
                     await query.edit_message_text(
                         f"❌ Failed: {result.get('message', 'Unknown error')}"
@@ -559,18 +611,64 @@ class TradingTelegramBot:
             except Exception as e:
                 await query.edit_message_text(f"❌ Error: {e}")
 
+        elif data.startswith("can_rej_"):
+            signal_id = int(data.split("_")[2])
+            keyboard = [
+                [
+                    InlineKeyboardButton("✅ Approve", callback_data=f"approve_{signal_id}"),
+                    InlineKeyboardButton("❌ Reject", callback_data=f"reject_{signal_id}"),
+                ]
+            ]
+            await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(keyboard))
+
         elif data.startswith("close_"):
             trade_id = int(data.split("_")[1])
+
+            # Present close reason keyboard (TASK-2.3)
+            keyboard = [
+                [
+                    InlineKeyboardButton("💰 Фиксация профита", callback_data=f"cr_{trade_id}_take_profit"),
+                    InlineKeyboardButton("🛡️ Сокращение риска", callback_data=f"cr_{trade_id}_cut_risk"),
+                ],
+                [
+                    InlineKeyboardButton("📰 Новости", callback_data=f"cr_{trade_id}_news"),
+                    InlineKeyboardButton("😰 Движение против", callback_data=f"cr_{trade_id}_adverse_move"),
+                ],
+                [
+                    InlineKeyboardButton("⚡ Быстрое закрытие", callback_data=f"cr_{trade_id}_quick_close"),
+                ],
+            ]
+            await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(keyboard))
+
+        elif data.startswith("cr_"):
+            parts = data.split("_", 2)
+            trade_id = int(parts[1])
+            reason = parts[2]
+
+            reason_labels = {
+                "take_profit": "💰 Фиксация профита",
+                "cut_risk": "🛡️ Сокращение риска",
+                "news": "📰 Новости",
+                "adverse_move": "😰 Движение против",
+                "quick_close": "⚡ Быстрое закрытие",
+            }
+            reason_label = reason_labels.get(reason, reason)
 
             try:
                 async with httpx.AsyncClient() as client:
                     response = await client.post(
-                        f"{self.api_base_url}/api/v1/positions/{trade_id}/close"
+                        f"{self.api_base_url}/api/v1/positions/{trade_id}/close",
+                        json={
+                            "reason": reason,
+                            "telegram_user_id": user_id,
+                            "telegram_username": username,
+                        },
                     )
                     result = response.json()
 
                 if result.get("success"):
-                    text = f"🔒 Close requested for position #{trade_id}\n\n"
+                    text = f"🔒 Close requested for position #{trade_id} by @{username}\n"
+                    text += f"Причина: {reason_label}\n\n"
                     text += f"{result.get('message', 'order-executor will process')}"
                     await query.edit_message_text(text)
                 else:

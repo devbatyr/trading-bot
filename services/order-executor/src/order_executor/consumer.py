@@ -60,22 +60,34 @@ async def handle_close_request(body: dict[str, Any], mq_client: RabbitMQClient) 
             logger.error("No trade_id in event")
             return
 
+        close_reason = body.get("reason")
+        closed_by_user_id = body.get("telegram_user_id")
+        manually_closed = body.get("manually_closed", True)
+
         executor = OrderExecutor()
-        result = executor.close_position(trade_id)
+        result = executor.close_position(
+            trade_id=trade_id,
+            close_reason=close_reason,
+            closed_by_user_id=closed_by_user_id,
+            manually_closed=manually_closed,
+        )
 
         if result:
             # Publish trade closed event
             event = TradeClosedEvent(
                 trade_id=trade_id,
-                signal_id=0,
+                signal_id=result.get("signal_id") or 0,
                 symbol=result.get("symbol", "unknown"),
                 exit_price=result["exit_price"],
                 realized_pnl=result["realized_pnl"],
                 realized_pnl_percent=result["realized_pnl_percent"],
+                close_reason=close_reason,
+                manually_closed=manually_closed,
+                closed_by_user_id=closed_by_user_id,
             )
 
             await mq_client.publish(ROUTING_KEY_TRADE_CLOSED, event)
-            logger.info("Trade closed event published", trade_id=trade_id)
+            logger.info("Trade closed event published", trade_id=trade_id, reason=close_reason)
 
     except Exception as e:
         logger.error("Failed to handle close request", error=str(e))

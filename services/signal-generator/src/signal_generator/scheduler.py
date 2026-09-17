@@ -170,8 +170,12 @@ class SignalScheduler:
         self.scheduler.start()
         logger.info("Scheduler started")
 
-    def shutdown(self) -> None:
+    async def shutdown(self) -> None:
         """Shutdown the scheduler."""
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
+        try:
+            await self.scanner.close()
+        except Exception:
+            pass
         logger.info("Scheduler shutdown")

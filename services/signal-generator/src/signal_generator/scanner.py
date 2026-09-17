@@ -1,24 +1,45 @@
-"""Market scanner and signal generator."""
+"""Market scanner and signal generator with Phase 1 Enhanced Architecture."""
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-import pandas as pd
 import numpy as np
+import pandas as pd
 import pandas_ta as ta
-from scipy.signal import argrelextrema
 
-from shared.binance_client import BinanceFuturesClient
+from shared.binance_client import AsyncBinanceFuturesClient, BinanceFuturesClient
 from shared.config import get_config
 from shared.database import get_db
 from shared.events import SignalCreatedEvent
 from shared.logger import get_logger
-from shared.models import TradeSignal, SignalStatus, MarketContext
-from shared.mq import RabbitMQClient, get_rabbitmq_client, ROUTING_KEY_SIGNAL_CREATED
+from shared.models import (
+    TradeSignal,
+    SignalStatus,
+    MarketContext,
+    ExecutedTrade,
+    TradeStatus,
+    MarketDataCache,
+)
+from shared.mq import RabbitMQClient, ROUTING_KEY_SIGNAL_CREATED
 
 from signal_generator.config import service_config
+from signal_generator.direction import DirectionDetector, DirectionVoteResult
+from signal_generator.scoring import WeightedScoringEngine, ScoringResult
+from signal_generator.indicators.structure import (
+    MarketStructureAnalyzer,
+    StructureAnalysis,
+    OrderBlock,
+)
+from signal_generator.indicators.volatility import VolatilityAnalyzer, VolatilityMetrics
+from signal_generator.indicators.candlesticks import (
+    CandlestickPatternDetector,
+    PatternResult,
+)
+from signal_generator.filters.correlation import DirectionalBTCCorrelation
+from signal_generator.filters.liquidation import LiquidationAnalyzer
+from signal_generator.filters.session_filter import SessionLiquidityFilter
 
 logger = get_logger(__name__)
 
@@ -48,144 +69,341 @@ class AnalysisResult:
     long_liquidation_4h: Optional[float] = None
     short_liquidation_4h: Optional[float] = None
     btc_correlation: Optional[str] = None
+    confluences: Optional[list[str]] = None
+    order_block: Optional[dict] = None
+    market_regime: Optional[str] = None
+    candlestick_patterns: Optional[list[str]] = None
+    volatility_metrics: Optional[dict] = None
+    direction_factors: Optional[dict] = None
 
 
 class MarketScanner:
-    """Scans market for trading signals."""
+    """Scans market for trading signals using multi-factor Phase 1 engine."""
 
-    def __init__(self, exchange: Optional[BinanceFuturesClient] = None):
+    def __init__(
+        self,
+        async_exchange: Optional[AsyncBinanceFuturesClient] = None,
+        exchange: Optional[BinanceFuturesClient] = None,
+    ):
+        self.async_exchange = async_exchange or AsyncBinanceFuturesClient()
         self.exchange = exchange or BinanceFuturesClient()
         self.config = get_config()
         self.service_config = service_config
 
-    def get_top_volume_symbols(self, limit: int = 50) -> list[str]:
-        """Get symbols with highest 24h volume."""
+    async def close(self) -> None:
+        """Close async exchange client connection."""
+        await self.async_exchange.close()
+
+    async def get_top_volume_symbols(self, limit: Optional[int] = None) -> list[str]:
+        """Get symbols dynamically filtered by 24h volume and price activity (TASK-1.2)."""
+        max_symbols = limit or self.service_config.max_symbols_to_scan
         try:
-            exchange_info = self.exchange.get_exchange_info()
-            symbols = []
+            tickers = await self.async_exchange.get_24hr_tickers()
+            candidates = []
+            for t in tickers:
+                symbol = t.get("symbol", "")
+                # Only USDT perpetual contracts
+                if not symbol.endswith("USDT") or "_" in symbol:
+                    continue
 
-            for s in exchange_info.get("symbols", []):
-                if s.get("status") == "TRADING" and s.get("contractType") == "PERPETUAL":
-                    symbols.append(s["symbol"])
+                quote_vol = float(t.get("quoteVolume", 0.0))
+                if quote_vol < self.service_config.min_volume_24h:
+                    continue
 
-            # Get 24h tickers for volume
-            # Note: This would need to be implemented in binance_client
-            # For now, return common pairs
+                price_change_pct = abs(float(t.get("priceChangePercent", 0.0)))
+                # Rank by combined liquidity and momentum
+                score = quote_vol * (1.0 + price_change_pct / 100.0)
+                candidates.append((symbol, score, quote_vol))
+
+            candidates.sort(key=lambda x: x[1], reverse=True)
+            top_symbols = [c[0] for c in candidates]
+
+            # Merge with core watchlist so priority pairs are always scanned
+            watchlist = self.service_config.watchlist or ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+            final_symbols = list(dict.fromkeys(watchlist + top_symbols))[:max_symbols]
+
+            logger.info(
+                "Dynamic universe selected",
+                total_evaluated=len(candidates),
+                selected_count=len(final_symbols),
+                top_5=final_symbols[:5],
+            )
+            return final_symbols
+
+        except Exception as e:
+            logger.error("Failed to fetch dynamic symbols, using fallback", error=str(e))
             common_pairs = [
                 "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT",
                 "ADAUSDT", "DOGEUSDT", "MATICUSDT", "DOTUSDT", "LTCUSDT",
                 "AVAXUSDT", "LINKUSDT", "UNIUSDT", "ATOMUSDT", "ETCUSDT",
             ]
-            return [s for s in common_pairs if s in symbols][:limit]
+            return common_pairs[:max_symbols]
 
-        except Exception as e:
-            logger.error("Failed to get symbols", error=str(e))
-            return ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
-
-    def analyze_symbol(self, symbol: str) -> Optional[AnalysisResult]:
-        """Analyze a single symbol and return signal if conditions met."""
+    async def _fetch_btc_context(
+        self,
+    ) -> tuple[Optional[pd.DataFrame], Optional[pd.DataFrame], str]:
+        """Fetch BTC klines once per scan cycle for correlation and macro trend."""
         try:
-            # Get klines data
-            klines = self.exchange.get_klines(
-                symbol,
-                interval=self.service_config.primary_timeframe,
-                limit=200
+            btc_15m, btc_1h = await asyncio.gather(
+                self.async_exchange.get_klines("BTCUSDT", "15m", limit=100),
+                self.async_exchange.get_klines("BTCUSDT", "1h", limit=50),
+                return_exceptions=True,
+            )
+            df_btc_15m = pd.DataFrame(btc_15m) if not isinstance(btc_15m, Exception) and btc_15m else None
+            df_btc_1h = pd.DataFrame(btc_1h) if not isinstance(btc_1h, Exception) and btc_1h else None
+
+            # Determine BTC macro trend from 1h EMA
+            btc_trend = "neutral"
+            if df_btc_1h is not None and len(df_btc_1h) >= 30:
+                ema_20 = ta.ema(df_btc_1h["close"], length=20).iloc[-1]
+                ema_50 = ta.ema(df_btc_1h["close"], length=50).iloc[-1]
+                close = df_btc_1h["close"].iloc[-1]
+                if close > ema_20 > ema_50:
+                    btc_trend = "bullish"
+                elif close < ema_20 < ema_50:
+                    btc_trend = "bearish"
+
+            return df_btc_15m, df_btc_1h, btc_trend
+        except Exception as e:
+            logger.warning("Failed to fetch BTC context", error=str(e))
+            return None, None, "neutral"
+
+    async def analyze_symbol(
+        self,
+        symbol: str,
+        df_btc: Optional[pd.DataFrame] = None,
+        btc_trend: str = "neutral",
+    ) -> Optional[AnalysisResult]:
+        """Analyze a single symbol asynchronously across all Phase 1 engines."""
+        try:
+            # 1. Fetch klines, funding rate, and open interest concurrently
+            klines_15m_task = self.async_exchange.get_klines(
+                symbol, interval=self.service_config.primary_timeframe, limit=200
+            )
+            klines_1h_task = self.async_exchange.get_klines(symbol, interval="1h", limit=60)
+            klines_4h_task = self.async_exchange.get_klines(symbol, interval="4h", limit=50)
+            funding_task = self.async_exchange.get_funding_rate(symbol)
+            oi_task = self.async_exchange.get_open_interest(symbol)
+
+            k_15m, k_1h, k_4h, funding_data, oi_data = await asyncio.gather(
+                klines_15m_task,
+                klines_1h_task,
+                klines_4h_task,
+                funding_task,
+                oi_task,
+                return_exceptions=True,
             )
 
-            if len(klines) < 50:
+            if isinstance(k_15m, Exception) or not k_15m or len(k_15m) < 50:
+                logger.debug("Insufficient 15m klines for symbol", symbol=symbol)
                 return None
 
-            df = pd.DataFrame(klines)
+            df_15m = pd.DataFrame(k_15m)
+            df_1h = pd.DataFrame(k_1h) if not isinstance(k_1h, Exception) and k_1h else None
+            df_4h = pd.DataFrame(k_4h) if not isinstance(k_4h, Exception) and k_4h else None
 
-            # Calculate indicators
-            indicators = self._calculate_indicators(df)
-
-            # Get technical score
-            technical_score = self._calculate_technical_score(indicators, df)
-
-            if technical_score < 40:
-                return None
-
-            # Determine direction
-            direction = self._determine_direction(indicators)
-
-            # Calculate risk levels
-            entry, sl, tp = self._calculate_risk_levels(df, direction)
-
-            # Risk/Reward ratio
-            risk = abs(entry - sl)
-            reward = abs(tp - entry)
-            rr_ratio = reward / risk if risk > 0 else 0
-
-            # Get higher timeframe trend
-            higher_tf = self._get_higher_tf_trend(symbol)
-
-            # Get market structure (BOS/CHOCH)
-            structure_data = self._detect_market_structure(df)
-
-            # Get OI and liquidations
-            oi_data = self._get_open_interest_safe(symbol)
-            liq_data = self._get_liquidation_summary(symbol)
-
-            # Get BTC correlation
-            btc_corr = self._calculate_btc_correlation(symbol)
-
-            # Get funding rate
-            funding = self.exchange.get_funding_rate(symbol)
-            funding_rate = funding.get("funding_rate")
-
-            # Calculate confidence
-            confidence = self._calculate_confidence(
-                technical_score=technical_score,
-                direction=direction,
-                higher_tf=higher_tf,
-                funding_rate=funding_rate,
-                market_structure=structure_data.get("structure"),
-                liquidation_data=liq_data,
-                oi_data=oi_data,
-                btc_correlation=btc_corr,
+            funding_rate = (
+                funding_data.get("funding_rate")
+                if not isinstance(funding_data, Exception) and funding_data
+                else None
+            )
+            open_interest = (
+                oi_data.get("open_interest")
+                if not isinstance(oi_data, Exception) and oi_data
+                else None
             )
 
-            if confidence < self.service_config.min_confidence:
+            # 2. Indicators Calculation (15m)
+            indicators = self._calculate_indicators(df_15m)
+
+            # 3. Higher Timeframe Trend Alignment (1h & 4h)
+            higher_tf = self._determine_higher_tf_trend(df_1h, df_4h)
+
+            # 4. Volatility Regime & Adaptive Parameters (TASK-1.9)
+            vol_metrics = VolatilityAnalyzer.analyze(df_15m)
+            if vol_metrics.market_regime == "choppy":
+                logger.debug("Skipping symbol in choppy regime", symbol=symbol)
                 return None
 
-            # Filter by market structure — skip if direction opposes BOS
-            if structure_data.get("bos") and not structure_data.get("choch"):
-                struct = structure_data["structure"]
-                if direction == "long" and "bearish" in struct:
-                    return None
-                if direction == "short" and "bullish" in struct:
-                    return None
+            # 5. Multi-Timeframe Market Structure & Order Blocks (TASK-1.8)
+            structure_res = MarketStructureAnalyzer.analyze_structure(df_15m, df_1h)
 
-            # Build reasoning
-            reasoning = self._build_reasoning(
-                direction=direction,
+            # 6. Multi-Factor Direction Determination (TASK-1.3)
+            dir_res = DirectionDetector.determine_direction(
                 indicators=indicators,
-                higher_tf=higher_tf,
+                df=df_15m,
+                market_structure=structure_res.structure,
+                higher_tf_trend=higher_tf,
+            )
+            if not dir_res.direction:
+                logger.debug("No directional conviction", symbol=symbol, summary=dir_res.summary)
+                return None
+            direction = dir_res.direction
+
+            # Structural filter: skip if direction strictly opposes active BOS without CHOCH
+            if structure_res.bos and not structure_res.choch:
+                if direction == "long" and "bearish" in structure_res.structure:
+                    return None
+                if direction == "short" and "bullish" in structure_res.structure:
+                    return None
+
+            # 7. Candlestick Pattern Recognition (TASK-1.10)
+            is_near_ob = bool(structure_res.order_block and structure_res.order_block.is_retested)
+            patterns = CandlestickPatternDetector.detect_patterns(df_15m, near_key_level=is_near_ob)
+            pattern_bonus = sum(
+                p.confidence_bonus
+                for p in patterns
+                if (direction == "long" and p.direction == "bullish")
+                or (direction == "short" and p.direction == "bearish")
+            )
+            pattern_names = [p.name for p in patterns]
+
+            # 8. Relative Liquidation & Washout Evaluation (TASK-1.5)
+            liq_summary = await self._get_liquidation_summary_async(symbol)
+            liq_bonus, liq_desc = LiquidationAnalyzer.evaluate_washout(
+                df=df_15m,
+                direction=direction,
+                liquidation_data=liq_summary,
+                dry_run=self.config.dry_run,
+            )
+
+            # 9. Directional BTC Correlation (TASK-1.4)
+            if df_btc is not None:
+                corr_val = DirectionalBTCCorrelation.calculate_correlation(df_15m, df_btc)
+                btc_adj, btc_desc = DirectionalBTCCorrelation.evaluate_adjustment(
+                    symbol=symbol,
+                    direction=direction,
+                    correlation=corr_val,
+                    btc_trend=btc_trend,
+                )
+                if symbol.upper() == "BTCUSDT":
+                    btc_corr_label = "exempt"
+                elif abs(corr_val) >= 0.7:
+                    btc_corr_label = "high"
+                elif abs(corr_val) >= 0.3:
+                    btc_corr_label = "medium"
+                else:
+                    btc_corr_label = "low"
+            else:
+                corr_val = 0.5
+                btc_adj, btc_desc = 0.0, "BTC correlation neutral"
+                btc_corr_label = "medium"
+
+            # 10. Normalized Weighted Scoring & Confluence Engine (TASK-1.6 & 1.7)
+            scoring_res = WeightedScoringEngine.evaluate(
+                df=df_15m,
+                indicators=indicators,
+                direction=direction,
+                higher_tf_trend=higher_tf,
+                market_structure=structure_res.structure,
                 funding_rate=funding_rate,
-                confidence=confidence,
+                oi_data={"open_interest": open_interest},
+                min_confluence=self.service_config.min_confluence,
+            )
+
+            # Hard cutoff: minimum independent confirmations
+            if not scoring_res.confluence_passed:
+                logger.debug(
+                    "Confluence requirement not met",
+                    symbol=symbol,
+                    count=scoring_res.confluence_count,
+                    required=self.service_config.min_confluence,
+                )
+                return None
+
+            # 11. Final Confidence Calculation
+            confidence = scoring_res.total_score
+            confidence += btc_adj
+            confidence += liq_bonus
+            confidence += pattern_bonus
+            confidence += (dir_res.confidence_factor * 5.0)  # Conviction bonus
+
+            # Session Liquidity Adjustment (TASK-1.9)
+            session_threshold_adj, session_desc = SessionLiquidityFilter.get_session_adjustment()
+            effective_min_confidence = self.service_config.min_confidence + session_threshold_adj
+
+            confidence = max(0.0, min(100.0, confidence))
+
+            if confidence < effective_min_confidence:
+                logger.debug(
+                    "Confidence below session threshold",
+                    symbol=symbol,
+                    confidence=confidence,
+                    effective_threshold=effective_min_confidence,
+                )
+                return None
+
+            # 12. Adaptive Risk Levels (ATR & Order Blocks)
+            entry, sl, tp, rr_ratio = self._calculate_adaptive_risk_levels(
+                df=df_15m,
+                direction=direction,
+                vol_metrics=vol_metrics,
+                order_block=structure_res.order_block,
+            )
+
+            # 13. Build Comprehensive Reasoning
+            reasoning_parts = [
+                f"{dir_res.summary}",
+                f"Score: {scoring_res.total_score:.1f} ({', '.join(scoring_res.confluences)})",
+                f"Regime: {vol_metrics.market_regime.upper()} (ADX {vol_metrics.adx})",
+            ]
+            if pattern_names:
+                reasoning_parts.append(f"Patterns: {', '.join(pattern_names)}")
+            if structure_res.order_block:
+                reasoning_parts.append(
+                    f"OB: {structure_res.order_block.type} [{structure_res.order_block.low:.4f} - {structure_res.order_block.high:.4f}]"
+                )
+            reasoning_parts.append(btc_desc)
+            if liq_desc != "No liquidation cascade detected":
+                reasoning_parts.append(liq_desc)
+            reasoning_parts.append(session_desc)
+
+            reasoning = " | ".join(reasoning_parts)
+
+            ob_dict = (
+                {
+                    "type": structure_res.order_block.type,
+                    "low": structure_res.order_block.low,
+                    "high": structure_res.order_block.high,
+                    "is_retested": structure_res.order_block.is_retested,
+                }
+                if structure_res.order_block
+                else None
             )
 
             return AnalysisResult(
                 symbol=symbol,
                 direction=direction,
-                confidence=float(confidence),
-                entry_price=float(entry),
-                stop_loss=float(sl),
-                take_profit=float(tp),
-                risk_reward_ratio=float(rr_ratio),
-                technical_score=float(technical_score),
+                confidence=round(confidence, 1),
+                entry_price=round(entry, 6),
+                stop_loss=round(sl, 6),
+                take_profit=round(tp, 6),
+                risk_reward_ratio=round(rr_ratio, 2),
+                technical_score=round(scoring_res.total_score, 1),
                 reasoning=reasoning,
                 indicators=indicators,
                 higher_tf_trend=higher_tf,
                 funding_rate=float(funding_rate) if funding_rate is not None else None,
-                market_structure=structure_data.get("structure"),
-                bos=structure_data.get("bos"),
-                choch=structure_data.get("choch"),
-                open_interest=oi_data.get("open_interest"),
-                long_liquidation_4h=liq_data.get("long_liquidation"),
-                short_liquidation_4h=liq_data.get("short_liquidation"),
-                btc_correlation=btc_corr,
+                market_structure=structure_res.structure,
+                bos=structure_res.bos,
+                choch=structure_res.choch,
+                open_interest=float(open_interest) if open_interest is not None else None,
+                long_liquidation_4h=liq_summary.get("long_liquidation"),
+                short_liquidation_4h=liq_summary.get("short_liquidation"),
+                btc_correlation=btc_corr_label,
+                confluences=scoring_res.confluences,
+                order_block=ob_dict,
+                market_regime=vol_metrics.market_regime,
+                candlestick_patterns=pattern_names,
+                volatility_metrics={
+                    "atr": vol_metrics.atr,
+                    "atr_percentile": vol_metrics.atr_percentile,
+                    "bb_width": vol_metrics.bb_width,
+                    "is_squeeze": vol_metrics.is_squeeze,
+                    "adx": vol_metrics.adx,
+                    "sl_multiplier": vol_metrics.sl_multiplier,
+                },
+                direction_factors=dir_res.factors,
             )
 
         except Exception as e:
@@ -193,7 +411,7 @@ class MarketScanner:
             return None
 
     def _calculate_indicators(self, df: pd.DataFrame) -> dict:
-        """Calculate technical indicators."""
+        """Calculate technical indicators with pandas-ta."""
         close = df["close"]
         high = df["high"]
         low = df["low"]
@@ -216,301 +434,195 @@ class MarketScanner:
         # ATR
         atr = ta.atr(high, low, close, length=14)
 
-        # Volume
+        # Volume SMA
         vol_sma = ta.sma(volume, length=20)
 
-        # Helper to find a DataFrame column by prefix (pandas-ta naming varies by version)
         def _col(dframe, prefix: str):
+            if dframe is None:
+                return None
             for c in dframe.columns:
                 if str(c).startswith(prefix):
                     return c
             return None
 
-        # Helper: convert Series value to plain Python float (numpy types break JSON/psycopg)
         def _f(v):
             try:
+                if pd.isna(v):
+                    return 0.0
                 return float(v)
             except (TypeError, ValueError):
-                return None
+                return 0.0
 
-        res = {
-            "rsi": _f(rsi.iloc[-1]) if not rsi.empty else 50.0,
-            "macd": _f(macd[_col(macd, "MACD_")].iloc[-1]) if macd is not None else 0.0,
-            "macd_signal": _f(macd[_col(macd, "MACDs_")].iloc[-1]) if macd is not None else 0.0,
-            "macd_hist": _f(macd[_col(macd, "MACDh_")].iloc[-1]) if macd is not None else 0.0,
-            "ema_20": _f(ema_20.iloc[-1]) if not ema_20.empty else _f(close.iloc[-1]),
-            "ema_50": _f(ema_50.iloc[-1]) if not ema_50.empty else _f(close.iloc[-1]),
-            "ema_200": _f(ema_200.iloc[-1]) if not ema_200.empty else _f(close.iloc[-1]),
-            "bb_upper": _f(bb[_col(bb, "BBU_")].iloc[-1]) if bb is not None else _f(close.iloc[-1]),
-            "bb_lower": _f(bb[_col(bb, "BBL_")].iloc[-1]) if bb is not None else _f(close.iloc[-1]),
-            "bb_middle": _f(bb[_col(bb, "BBM_")].iloc[-1]) if bb is not None else _f(close.iloc[-1]),
-            "atr": _f(atr.iloc[-1]) if not atr.empty else 0.0,
-            "volume_sma": _f(vol_sma.iloc[-1]) if not vol_sma.empty else _f(volume.iloc[-1]),
+        return {
+            "rsi": _f(rsi.iloc[-1]) if rsi is not None and not rsi.empty else 50.0,
+            "macd": _f(macd[_col(macd, "MACD_")].iloc[-1]) if macd is not None and _col(macd, "MACD_") else 0.0,
+            "macd_signal": _f(macd[_col(macd, "MACDs_")].iloc[-1]) if macd is not None and _col(macd, "MACDs_") else 0.0,
+            "macd_hist": _f(macd[_col(macd, "MACDh_")].iloc[-1]) if macd is not None and _col(macd, "MACDh_") else 0.0,
+            "ema_20": _f(ema_20.iloc[-1]) if ema_20 is not None and not ema_20.empty else _f(close.iloc[-1]),
+            "ema_50": _f(ema_50.iloc[-1]) if ema_50 is not None and not ema_50.empty else _f(close.iloc[-1]),
+            "ema_200": _f(ema_200.iloc[-1]) if ema_200 is not None and not ema_200.empty else _f(close.iloc[-1]),
+            "bb_upper": _f(bb[_col(bb, "BBU_")].iloc[-1]) if bb is not None and _col(bb, "BBU_") else _f(close.iloc[-1]),
+            "bb_lower": _f(bb[_col(bb, "BBL_")].iloc[-1]) if bb is not None and _col(bb, "BBL_") else _f(close.iloc[-1]),
+            "bb_middle": _f(bb[_col(bb, "BBM_")].iloc[-1]) if bb is not None and _col(bb, "BBM_") else _f(close.iloc[-1]),
+            "atr": _f(atr.iloc[-1]) if atr is not None and not atr.empty else 0.0,
+            "volume_sma": _f(vol_sma.iloc[-1]) if vol_sma is not None and not vol_sma.empty else _f(volume.iloc[-1]),
             "current_volume": _f(volume.iloc[-1]),
         }
-        return res
 
-    def _calculate_technical_score(self, indicators: dict, df: pd.DataFrame) -> float:
-        """Calculate technical score 0-100."""
-        score = 50.0
-        close = df["close"].iloc[-1]
+    def _determine_higher_tf_trend(
+        self, df_1h: Optional[pd.DataFrame], df_4h: Optional[pd.DataFrame]
+    ) -> Optional[str]:
+        """Determine higher timeframe trend alignment from 1h and 4h klines."""
+        trend_1h = None
+        trend_4h = None
 
-        # RSI contribution (0-20 points)
-        rsi = indicators["rsi"]
-        if rsi < 30:
-            score += 20  # Oversold - bullish
-        elif rsi > 70:
-            score -= 20  # Overbought - bearish
-        elif rsi < 40:
-            score += 10
-        elif rsi > 60:
-            score -= 10
-
-        # MACD contribution (0-20 points)
-        macd = indicators["macd"]
-        macd_signal = indicators["macd_signal"]
-        if macd > macd_signal:
-            score += 20
-        else:
-            score -= 20
-
-        # EMA alignment (0-20 points)
-        if close > indicators["ema_20"] > indicators["ema_50"]:
-            score += 20
-        elif close < indicators["ema_20"] < indicators["ema_50"]:
-            score -= 20
-
-        # Bollinger Bands (0-15 points)
-        if close < indicators["bb_lower"]:
-            score += 15  # Below lower band - bullish reversal
-        elif close > indicators["bb_upper"]:
-            score -= 15  # Above upper band - bearish reversal
-
-        # Volume (0-10 points)
-        if indicators["current_volume"] > indicators["volume_sma"] * 1.5:
-            score += 10 if score > 50 else -10
-
-        return max(0, min(100, score))
-
-    def _determine_direction(self, indicators: dict) -> str:
-        """Determine trade direction based on indicators."""
-        score = 0
-
-        if indicators["rsi"] < 50:
-            score += 1
-        else:
-            score -= 1
-
-        if indicators["macd"] > indicators["macd_signal"]:
-            score += 1
-        else:
-            score -= 1
-
-        return "long" if score > 0 else "short"
-
-    def _calculate_risk_levels(
-        self, df: pd.DataFrame, direction: str
-    ) -> tuple[float, float, float]:
-        """Calculate entry, stop loss and take profit levels."""
-        close = df["close"].iloc[-1]
-        atr = ta.atr(df["high"], df["low"], df["close"], length=14).iloc[-1]
-
-        # Entry at current price
-        entry = close
-
-        # Stop loss: 1.5 ATR away
-        sl_distance = atr * 1.5
-        if direction == "long":
-            stop_loss = entry - sl_distance
-            take_profit = entry + (sl_distance * 2)  # 1:2 R:R
-        else:
-            stop_loss = entry + sl_distance
-            take_profit = entry - (sl_distance * 2)
-
-        return entry, stop_loss, take_profit
-
-    def _get_higher_tf_trend(self, symbol: str) -> Optional[str]:
-        """Check higher timeframe trend alignment."""
-        try:
-            tf_1h = self.exchange.get_klines(symbol, "1h", limit=50)
-            tf_4h = self.exchange.get_klines(symbol, "4h", limit=50)
-
-            if len(tf_1h) < 20 or len(tf_4h) < 20:
-                return None
-
-            df_1h = pd.DataFrame(tf_1h)
-            df_4h = pd.DataFrame(tf_4h)
-
+        if df_1h is not None and len(df_1h) >= 20:
             ema_20_1h = ta.ema(df_1h["close"], length=20).iloc[-1]
             ema_50_1h = ta.ema(df_1h["close"], length=50).iloc[-1]
+            trend_1h = "bullish" if ema_20_1h > ema_50_1h else "bearish"
 
+        if df_4h is not None and len(df_4h) >= 20:
             ema_20_4h = ta.ema(df_4h["close"], length=20).iloc[-1]
             ema_50_4h = ta.ema(df_4h["close"], length=50).iloc[-1]
-
-            # Determine trends
-            trend_1h = "bullish" if ema_20_1h > ema_50_1h else "bearish"
             trend_4h = "bullish" if ema_20_4h > ema_50_4h else "bearish"
 
+        if trend_1h and trend_4h:
             if trend_1h == trend_4h:
                 return f"aligned_{trend_1h}"
-            else:
-                return "mixed"
+            return "mixed"
+        return trend_1h or trend_4h
 
-        except Exception as e:
-            logger.warning("Failed to get higher TF trend", symbol=symbol, error=str(e))
-            return None
-
-    def _calculate_confidence(
+    def _calculate_adaptive_risk_levels(
         self,
-        technical_score: float,
+        df: pd.DataFrame,
         direction: str,
-        higher_tf: Optional[str],
-        funding_rate: Optional[float],
-        market_structure: Optional[str] = None,
-        liquidation_data: Optional[dict] = None,
-        oi_data: Optional[dict] = None,
-        btc_correlation: Optional[str] = None,
-    ) -> float:
-        """Calculate final confidence score."""
-        confidence = technical_score
+        vol_metrics: VolatilityMetrics,
+        order_block: Optional[OrderBlock] = None,
+    ) -> tuple[float, float, float, float]:
+        """Calculate entry, stop loss, take profit, and R:R using ATR and Order Blocks."""
+        close = float(df["close"].iloc[-1])
+        entry = close
+        sl_distance = vol_metrics.atr * vol_metrics.sl_multiplier
 
-        # Higher timeframe adjustment
-        if higher_tf:
-            if "aligned" in higher_tf:
-                if (direction == "long" and "bullish" in higher_tf) or \
-                   (direction == "short" and "bearish" in higher_tf):
-                    confidence += self.service_config.higher_tf_alignment_boost
+        if direction == "long":
+            stop_loss = entry - sl_distance
+            # If bullish demand order block exists below entry, anchor SL safely beneath it
+            if order_block and order_block.type == "bullish" and order_block.low < entry:
+                ob_sl = order_block.low * 0.998
+                if abs(entry - ob_sl) <= sl_distance * 1.5:
+                    stop_loss = ob_sl
+
+            actual_risk = entry - stop_loss
+            take_profit = entry + (actual_risk * vol_metrics.min_risk_reward)
+        else:  # short
+            stop_loss = entry + sl_distance
+            # If bearish supply order block exists above entry, anchor SL safely above it
+            if order_block and order_block.type == "bearish" and order_block.high > entry:
+                ob_sl = order_block.high * 1.002
+                if abs(ob_sl - entry) <= sl_distance * 1.5:
+                    stop_loss = ob_sl
+
+            actual_risk = stop_loss - entry
+            take_profit = entry - (actual_risk * vol_metrics.min_risk_reward)
+
+        risk = abs(entry - stop_loss)
+        reward = abs(take_profit - entry)
+        rr_ratio = (reward / risk) if risk > 0 else vol_metrics.min_risk_reward
+
+        return entry, stop_loss, take_profit, rr_ratio
+
+    async def _get_liquidation_summary_async(self, symbol: str) -> dict:
+        """Aggregate liquidation orders asynchronously over last 4h."""
+        try:
+            end_time = int(datetime.now(timezone.utc).timestamp() * 1000)
+            start_time = end_time - int(timedelta(hours=4).total_seconds() * 1000)
+
+            orders = await self.async_exchange.get_liquidation_orders(
+                symbol=symbol, start_time=start_time, end_time=end_time
+            )
+
+            long_liq = 0.0
+            short_liq = 0.0
+            for o in orders:
+                qty = float(o.get("quantity", 0.0))
+                price = float(o.get("price", 0.0))
+                value = qty * price
+                side = o.get("side", "").upper()
+                if side == "SELL":
+                    long_liq += value
                 else:
-                    confidence -= self.service_config.higher_tf_conflict_penalty
+                    short_liq += value
 
-        # Funding rate adjustment
-        if funding_rate is not None:
-            if direction == "long":
-                if funding_rate > self.service_config.funding_extreme_threshold:
-                    confidence -= 20  # Expensive to hold longs
-                elif funding_rate < -self.service_config.funding_threshold:
-                    confidence += 10  # Paid to hold longs
-            else:  # short
-                if funding_rate < -self.service_config.funding_extreme_threshold:
-                    confidence -= 20
-                elif funding_rate > self.service_config.funding_threshold:
-                    confidence += 10
-
-        # Market structure bonus: direction aligns with BOS
-        if market_structure and "bos" in market_structure:
-            if (direction == "long" and "bullish" in market_structure) or \
-               (direction == "short" and "bearish" in market_structure):
-                confidence += self.service_config.market_structure_bonus
-            elif "choch" in market_structure:
-                confidence -= 5  # Reversal signal — be cautious
-
-        # Liquidation washout bonus: heavy liquidation cascade in opposite direction
-        # (mean-reversion play)
-        if liquidation_data:
-            long_liq = liquidation_data.get("long_liquidation", 0) or 0
-            short_liq = liquidation_data.get("short_liquidation", 0) or 0
-            # Longs liquidated heavily + we're looking to go long = oversold bounce
-            if direction == "long" and long_liq > 1_000_000:
-                confidence += self.service_config.liquidation_washout_bonus
-            # Shorts liquidated heavily + we're looking to go short = overbought reversal
-            elif direction == "short" and short_liq > 1_000_000:
-                confidence += self.service_config.liquidation_washout_bonus
-
-        # OI + Funding combo: rising OI + favorable funding = strong conviction
-        if oi_data and funding_rate is not None:
-            oi_value = oi_data.get("open_interest")
-            if oi_value:
-                if direction == "long" and funding_rate < 0:
-                    # Shorts paying longs + OI present = bullish pressure
-                    confidence += self.service_config.oi_funding_combo_bonus
-                elif direction == "short" and funding_rate > 0:
-                    confidence += self.service_config.oi_funding_combo_bonus
-
-        # BTC correlation penalty: opposite BTC HTF conflict
-        if btc_correlation == "high":
-            # High correlation = signal strongly influenced by BTC
-            # Penalize if BTC's trend conflicts with our direction
-            confidence -= self.service_config.btc_correlation_penalty * 0.5
-
-        return max(0, min(100, confidence))
-
-    def _build_reasoning(
-        self,
-        direction: str,
-        indicators: dict,
-        higher_tf: Optional[str],
-        funding_rate: Optional[float],
-        confidence: float,
-    ) -> str:
-        """Build human-readable reasoning for the signal."""
-        reasons = []
-
-        reasons.append(f"Technical score: {indicators.get('rsi', 0):.1f} RSI")
-
-        if indicators["macd"] > indicators["macd_signal"]:
-            reasons.append("MACD bullish")
-        else:
-            reasons.append("MACD bearish")
-
-        if higher_tf:
-            reasons.append(f"Higher TF: {higher_tf}")
-
-        if funding_rate is not None:
-            reasons.append(f"Funding: {funding_rate:.4%}")
-
-        return " | ".join(reasons)
+            return {
+                "long_liquidation": long_liq,
+                "short_liquidation": short_liq,
+            }
+        except Exception as e:
+            logger.debug("Async liquidation fetch failed", symbol=symbol, error=str(e))
+            return {"long_liquidation": 0.0, "short_liquidation": 0.0}
 
     async def scan_and_publish(self, mq_client: RabbitMQClient, quiet: bool = False) -> int:
-        """Scan market and publish signals to RabbitMQ.
+        """Scan market asynchronously and publish signals to RabbitMQ."""
+        start_time = datetime.now(timezone.utc)
+        logger.info("Starting market scan (Phase 1 Engine)", quiet=quiet)
 
-        If quiet=True, collect overnight snapshots instead of creating signals.
-        """
-        logger.info("Starting market scan", quiet=quiet)
-
-        symbols = self.get_top_volume_symbols()
+        symbols = await self.get_top_volume_symbols()
         signals_found = 0
         snapshots_saved = 0
 
-        for symbol in symbols:
-            result = self.analyze_symbol(symbol)
+        # Fetch BTC context once for the entire scan batch
+        df_btc_15m, df_btc_1h, btc_trend = await self._fetch_btc_context()
+
+        # Run analysis concurrently across all symbols
+        tasks = [
+            self.analyze_symbol(symbol, df_btc=df_btc_15m, btc_trend=btc_trend)
+            for symbol in symbols
+        ]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        for symbol, res in zip(symbols, results):
+            if isinstance(res, Exception):
+                logger.warning("Error analyzing symbol", symbol=symbol, error=str(res))
+                continue
 
             if quiet:
-                # Quiet mode: always collect data snapshot, never create signal
-                self._save_overnight_snapshot(symbol, result)
+                self._save_overnight_snapshot(symbol, res)
                 snapshots_saved += 1
                 continue
 
-            if result:
-                # Save to database
-                signal_id = self._save_signal(result)
-
+            if res:
+                signal_id = self._save_signal(res)
                 if signal_id:
-                    # Publish event
                     event = SignalCreatedEvent(
                         signal_id=signal_id,
-                        symbol=result.symbol,
-                        direction=result.direction,
-                        confidence=result.confidence,
-                        entry_price=result.entry_price,
-                        stop_loss=result.stop_loss,
-                        take_profit=result.take_profit,
-                        risk_reward_ratio=result.risk_reward_ratio,
-                        higher_tf_trend=result.higher_tf_trend,
-                        funding_rate=result.funding_rate,
-                        technical_score=result.technical_score,
+                        symbol=res.symbol,
+                        direction=res.direction,
+                        confidence=res.confidence,
+                        entry_price=res.entry_price,
+                        stop_loss=res.stop_loss,
+                        take_profit=res.take_profit,
+                        risk_reward_ratio=res.risk_reward_ratio,
+                        higher_tf_trend=res.higher_tf_trend,
+                        funding_rate=res.funding_rate,
+                        technical_score=res.technical_score,
                     )
 
                     await mq_client.publish(ROUTING_KEY_SIGNAL_CREATED, event)
                     signals_found += 1
                     logger.info(
-                        "Signal created and published",
+                        "Phase 1 signal created and published",
                         signal_id=signal_id,
-                        symbol=result.symbol,
-                        confidence=result.confidence,
+                        symbol=res.symbol,
+                        direction=res.direction,
+                        confidence=res.confidence,
+                        confluences=res.confluences,
                     )
 
+        duration = (datetime.now(timezone.utc) - start_time).total_seconds()
         logger.info(
-            "Scan complete",
+            "Market scan completed",
+            duration_seconds=round(duration, 2),
+            symbols_scanned=len(symbols),
             signals_found=signals_found,
             snapshots_saved=snapshots_saved,
         )
@@ -520,17 +632,41 @@ class MarketScanner:
         """Save signal to database."""
         try:
             with get_db() as db:
-                # Check for duplicate pending signal
-                existing = db.query(TradeSignal).filter(
+                now = datetime.now(timezone.utc).replace(tzinfo=None)
+
+                # Check for active pending or approved signal on this symbol
+                existing_signal = db.query(TradeSignal).filter(
                     TradeSignal.symbol == result.symbol,
-                    TradeSignal.status == SignalStatus.PENDING.value,
+                    TradeSignal.status.in_([
+                        SignalStatus.PENDING.value,
+                        SignalStatus.APPROVED.value,
+                    ]),
+                    (TradeSignal.expires_at == None) | (TradeSignal.expires_at > now),
                 ).first()
 
-                if existing:
-                    logger.debug("Duplicate pending signal", symbol=result.symbol)
+                if existing_signal:
+                    logger.debug(
+                        "Duplicate active signal found",
+                        symbol=result.symbol,
+                        status=existing_signal.status,
+                        signal_id=existing_signal.id,
+                    )
                     return None
 
-                # Create signal
+                # Check for open executed trade on this symbol
+                existing_trade = db.query(ExecutedTrade).filter(
+                    ExecutedTrade.symbol == result.symbol,
+                    ExecutedTrade.status == TradeStatus.OPEN.value,
+                ).first()
+
+                if existing_trade:
+                    logger.debug(
+                        "Open position already exists for symbol",
+                        symbol=result.symbol,
+                        trade_id=existing_trade.id,
+                    )
+                    return None
+
                 signal = TradeSignal(
                     symbol=result.symbol,
                     direction=result.direction,
@@ -540,19 +676,29 @@ class MarketScanner:
                     take_profit=result.take_profit,
                     confidence_score=result.confidence,
                     risk_reward_ratio=result.risk_reward_ratio,
-                    technical_analysis={"technical_score": result.technical_score},
+                    technical_analysis={
+                        "technical_score": result.technical_score,
+                        "confluences": result.confluences or [],
+                        "confluence_count": len(result.confluences or []),
+                        "order_block": result.order_block,
+                        "market_regime": result.market_regime,
+                        "patterns": result.candlestick_patterns or [],
+                        "direction_factors": result.direction_factors or {},
+                        "volatility_metrics": result.volatility_metrics or {},
+                    },
                     ai_reasoning=result.reasoning,
                     indicators=result.indicators,
                     higher_tf_trend=result.higher_tf_trend,
                     funding_rate=result.funding_rate,
+                    btc_correlation_at_signal=result.btc_correlation,
                     leverage=self.config.leverage,
                     expires_at=self._calculate_signal_expiry(),
                 )
 
                 db.add(signal)
-                db.flush()  # Get ID
+                db.flush()
 
-                # Create market context
+                # Save market context
                 context = MarketContext(
                     signal_id=signal.id,
                     funding_rate=result.funding_rate,
@@ -564,7 +710,6 @@ class MarketScanner:
                     choch=result.choch,
                 )
                 db.add(context)
-
                 db.commit()
 
                 return signal.id
@@ -573,147 +718,8 @@ class MarketScanner:
             logger.error("Failed to save signal", symbol=result.symbol, error=str(e))
             return None
 
-    # ------------------------------------------------------------------
-    # Market Structure (BOS / CHOCH)
-    # ------------------------------------------------------------------
-
-    def _detect_market_structure(self, df: pd.DataFrame) -> dict:
-        """Detect BOS and CHOCH using swing points."""
-        try:
-            highs = df["high"].values
-            lows = df["low"].values
-            close = df["close"].iloc[-1]
-
-            # Find local extrema (order=3 means 3 candles on each side)
-            max_idx = argrelextrema(highs, np.greater, order=3)[0]
-            min_idx = argrelextrema(lows, np.less, order=3)[0]
-
-            if len(max_idx) < 2 or len(min_idx) < 2:
-                return {"structure": "consolidation", "bos": False, "choch": False}
-
-            recent_swing_highs = highs[max_idx][-5:]
-            recent_swing_lows = lows[min_idx][-5:]
-
-            bullish_trend = (
-                recent_swing_highs[-1] > recent_swing_highs[0]
-                and recent_swing_lows[-1] > recent_swing_lows[0]
-            )
-            bearish_trend = (
-                recent_swing_highs[-1] < recent_swing_highs[0]
-                and recent_swing_lows[-1] < recent_swing_lows[0]
-            )
-
-            bos = False
-            choch = False
-            structure = "consolidation"
-
-            if bullish_trend:
-                structure = "bullish_bos"
-                bos = True
-                if close < recent_swing_lows[-2]:
-                    structure = "bearish_choch"
-                    choch = True
-                    bos = False
-            elif bearish_trend:
-                structure = "bearish_bos"
-                bos = True
-                if close > recent_swing_highs[-2]:
-                    structure = "bullish_choch"
-                    choch = True
-                    bos = False
-
-            return {"structure": structure, "bos": bos, "choch": choch}
-        except Exception as e:
-            logger.warning("Failed to detect market structure", error=str(e))
-            return {"structure": "consolidation", "bos": False, "choch": False}
-
-    def _get_open_interest_safe(self, symbol: str) -> dict:
-        """Get open interest with dry-run safety."""
-        try:
-            data = self.exchange.get_open_interest(symbol)
-            return {"open_interest": float(data.get("openInterest", 0))}
-        except Exception as e:
-            logger.debug("OI fetch failed", symbol=symbol, error=str(e))
-            return {"open_interest": None}
-
-    def _get_liquidation_summary(self, symbol: str) -> dict:
-        """Aggregate liquidation orders over last 4h."""
-        try:
-            from datetime import datetime, timedelta
-            end_time = int(datetime.utcnow().timestamp() * 1000)
-            start_time = end_time - int(timedelta(hours=4).total_seconds() * 1000)
-
-            orders = self.exchange.get_liquidation_orders(
-                symbol=symbol, start_time=start_time, end_time=end_time
-            )
-
-            long_liq = 0.0
-            short_liq = 0.0
-            for o in orders:
-                qty = float(o.get("quantity", 0))
-                price = float(o.get("price", 0))
-                value = qty * price
-                side = o.get("side", "").upper()
-                # SELL side liquidation = longs got liquidated
-                if side == "SELL":
-                    long_liq += value
-                else:
-                    short_liq += value
-
-            return {
-                "long_liquidation": long_liq,
-                "short_liquidation": short_liq,
-            }
-        except Exception as e:
-            logger.debug("Liquidation fetch failed", symbol=symbol, error=str(e))
-            return {"long_liquidation": 0.0, "short_liquidation": 0.0}
-
-    def _calculate_btc_correlation(self, symbol: str) -> str:
-        """Calculate 15m returns correlation with BTC over last 24h."""
-        try:
-            if symbol == "BTCUSDT":
-                return "high"
-
-            # Get 15m klines for symbol and BTC (96 candles = 24h)
-            symbol_klines = self.exchange.get_klines(symbol, "15m", limit=96)
-            btc_klines = self.exchange.get_klines("BTCUSDT", "15m", limit=96)
-
-            if len(symbol_klines) < 30 or len(btc_klines) < 30:
-                return "medium"
-
-            # Calculate returns
-            symbol_returns = []
-            btc_returns = []
-            for i in range(1, min(len(symbol_klines), len(btc_klines))):
-                sym_ret = (symbol_klines[i]["close"] - symbol_klines[i - 1]["close"]) / symbol_klines[i - 1]["close"]
-                btc_ret = (btc_klines[i]["close"] - btc_klines[i - 1]["close"]) / btc_klines[i - 1]["close"]
-                symbol_returns.append(sym_ret)
-                btc_returns.append(btc_ret)
-
-            if len(symbol_returns) < 10:
-                return "medium"
-
-            corr = np.corrcoef(symbol_returns, btc_returns)[0, 1]
-            if np.isnan(corr):
-                return "medium"
-
-            if abs(corr) > self.service_config.btc_correlation_high_threshold:
-                return "high"
-            elif abs(corr) > self.service_config.btc_correlation_medium_threshold:
-                return "medium"
-            return "low"
-        except Exception as e:
-            logger.warning("BTC correlation failed", symbol=symbol, error=str(e))
-            return "medium"
-
-    # ------------------------------------------------------------------
-    # Overnight snapshot (quiet mode)
-    # ------------------------------------------------------------------
-
-    def _save_overnight_snapshot(self, symbol: str, result: "AnalysisResult") -> None:
-        """Store market data for morning briefing."""
-        from shared.models import MarketDataCache
-        from datetime import datetime
+    def _save_overnight_snapshot(self, symbol: str, result: Optional[AnalysisResult]) -> None:
+        """Store market data for morning briefing (quiet mode)."""
         try:
             with get_db() as db:
                 snapshot = MarketDataCache(
@@ -722,14 +728,15 @@ class MarketScanner:
                     data={
                         "indicators": result.indicators if result else {},
                         "market_structure": result.market_structure if result else None,
+                        "market_regime": result.market_regime if result else None,
                     },
-                    price=self.exchange.get_ticker_price(symbol) if not result else result.entry_price,
+                    price=result.entry_price if result else None,
                     funding_rate=result.funding_rate if result else None,
                     open_interest=result.open_interest if result else None,
                     long_liquidation_4h=result.long_liquidation_4h if result else None,
                     short_liquidation_4h=result.short_liquidation_4h if result else None,
                     is_overnight_snapshot=True,
-                    cached_at=datetime.utcnow(),
+                    cached_at=datetime.now(timezone.utc).replace(tzinfo=None),
                 )
                 db.add(snapshot)
                 db.commit()
@@ -741,9 +748,9 @@ class MarketScanner:
         try:
             from signal_generator.session import TradingSessionManager
             session_mgr = TradingSessionManager()
-            return session_mgr.calculate_expires_at(datetime.utcnow())
+            return session_mgr.calculate_expires_at(datetime.now(timezone.utc))
         except Exception as e:
             logger.warning("Falling back to fixed expiry window", error=str(e))
-            return datetime.utcnow() + timedelta(
+            return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(
                 hours=self.service_config.signal_tracking_window_hours
             )

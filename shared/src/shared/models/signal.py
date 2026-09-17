@@ -14,6 +14,7 @@ from shared.models.base import Base
 if TYPE_CHECKING:
     from shared.models.outcome import SignalOutcome
     from shared.models.trade import ExecutedTrade
+    from shared.models.trader_action import TraderAction
 
 
 class SignalStatus(str, PyEnum):
@@ -81,6 +82,15 @@ class TradeSignal(Base):
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     executed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    rejected_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    # Decision audit & reaction
+    reject_reason: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    reaction_time_seconds: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    # LLM filter enrichment
+    llm_grade: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # A, B, C
+    llm_analysis: Mapped[Optional[dict]] = mapped_column(JSON, default=dict, nullable=True)
 
     # Relations
     executed_trade_id: Mapped[Optional[int]] = mapped_column(
@@ -100,6 +110,11 @@ class TradeSignal(Base):
         "SignalOutcome",
         back_populates="signal",
         uselist=False,
+    )
+    actions: Mapped[list["TraderAction"]] = relationship(
+        "TraderAction",
+        back_populates="signal",
+        cascade="all, delete-orphan",
     )
 
     def __repr__(self) -> str:

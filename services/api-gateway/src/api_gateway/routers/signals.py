@@ -1,5 +1,6 @@
 """Signals router."""
 
+from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import func
@@ -9,6 +10,7 @@ from shared.models import (
     TradeSignal,
     SignalStatus,
     MarketContext,
+    TraderAction,
 )
 from shared.logger import get_logger
 from api_gateway.deps import DBDep
@@ -16,6 +18,19 @@ from api_gateway.mq import publish_signal_approved, publish_signal_rejected, pub
 
 router = APIRouter()
 logger = get_logger(__name__)
+
+
+class ApproveSignalRequest(BaseModel):
+    telegram_user_id: Optional[int] = None
+    telegram_username: Optional[str] = None
+    comment: Optional[str] = None
+
+
+class RejectSignalRequest(BaseModel):
+    reject_reason: Optional[str] = None
+    telegram_user_id: Optional[int] = None
+    telegram_username: Optional[str] = None
+    comment: Optional[str] = None
 
 
 class SignalResponse(BaseModel):
@@ -148,7 +163,11 @@ async def scan_market():
 
 
 @router.post("/{signal_id}/approve", response_model=ActionResponse)
-async def approve_signal(signal_id: int, db: DBDep):
+async def approve_signal(
+    signal_id: int,
+    db: DBDep,
+    request: Optional[ApproveSignalRequest] = None,
+):
     """Approve a signal and trigger trade execution."""
     signal = db.query(TradeSignal).filter(TradeSignal.id == signal_id).first()
 
@@ -161,16 +180,54 @@ async def approve_signal(signal_id: int, db: DBDep):
             detail=f"Signal not pending (status: {signal.status})"
         )
 
-    # Update status
+    now = datetime.utcnow()
+    reaction_time = None
+    if signal.created_at:
+        created_at = signal.created_at
+        if created_at.tzinfo is not None:
+            created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)
+        reaction_time = max(0, int((now - created_at).total_seconds()))
+
+    user_id = request.telegram_user_id if request else None
+    username = request.telegram_username if request else None
+    comment = request.comment if request else None
+
+    # Update signal
     signal.status = SignalStatus.APPROVED.value
-    from datetime import datetime
-    signal.approved_at = datetime.utcnow()
+    signal.approved_at = now
+    signal.reaction_time_seconds = reaction_time
+
+    # Record TraderAction audit
+    market_snapshot = {
+        "symbol": signal.symbol,
+        "entry_price": signal.entry_price,
+        "confidence_score": signal.confidence_score,
+        "higher_tf_trend": signal.higher_tf_trend,
+        "funding_rate": signal.funding_rate,
+        "indicators": signal.indicators,
+    }
+    action = TraderAction(
+        signal_id=signal.id,
+        telegram_user_id=user_id,
+        telegram_username=username,
+        action_type="signal_approved",
+        reaction_time_seconds=reaction_time,
+        comment=comment,
+        market_snapshot=market_snapshot,
+        created_at=now,
+    )
+    db.add(action)
     db.commit()
 
     # Publish event to RabbitMQ
-    await publish_signal_approved(signal_id)
+    await publish_signal_approved(
+        signal_id=signal_id,
+        telegram_user_id=user_id,
+        telegram_username=username,
+        reaction_time_seconds=reaction_time,
+    )
 
-    logger.info("Signal approved", signal_id=signal_id)
+    logger.info("Signal approved", signal_id=signal_id, user_id=user_id, reaction_time=reaction_time)
 
     return ActionResponse(
         success=True,
@@ -180,8 +237,12 @@ async def approve_signal(signal_id: int, db: DBDep):
 
 
 @router.post("/{signal_id}/reject", response_model=ActionResponse)
-async def reject_signal(signal_id: int, db: DBDep):
-    """Reject a signal."""
+async def reject_signal(
+    signal_id: int,
+    db: DBDep,
+    request: Optional[RejectSignalRequest] = None,
+):
+    """Reject a signal with reason and audit trail."""
     signal = db.query(TradeSignal).filter(TradeSignal.id == signal_id).first()
 
     if not signal:
@@ -193,14 +254,58 @@ async def reject_signal(signal_id: int, db: DBDep):
             detail=f"Signal not pending (status: {signal.status})"
         )
 
-    # Update status
+    now = datetime.utcnow()
+    reaction_time = None
+    if signal.created_at:
+        created_at = signal.created_at
+        if created_at.tzinfo is not None:
+            created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)
+        reaction_time = max(0, int((now - created_at).total_seconds()))
+
+    reject_reason = request.reject_reason if request else None
+    user_id = request.telegram_user_id if request else None
+    username = request.telegram_username if request else None
+    comment = request.comment if request else None
+
+    # Update signal
     signal.status = SignalStatus.REJECTED.value
+    signal.rejected_at = now
+    signal.reject_reason = reject_reason
+    signal.reaction_time_seconds = reaction_time
+
+    # Record TraderAction audit
+    market_snapshot = {
+        "symbol": signal.symbol,
+        "entry_price": signal.entry_price,
+        "confidence_score": signal.confidence_score,
+        "higher_tf_trend": signal.higher_tf_trend,
+        "funding_rate": signal.funding_rate,
+        "indicators": signal.indicators,
+    }
+    action = TraderAction(
+        signal_id=signal.id,
+        telegram_user_id=user_id,
+        telegram_username=username,
+        action_type="signal_rejected",
+        reaction_time_seconds=reaction_time,
+        reject_reason=reject_reason,
+        comment=comment,
+        market_snapshot=market_snapshot,
+        created_at=now,
+    )
+    db.add(action)
     db.commit()
 
     # Publish event to RabbitMQ
-    await publish_signal_rejected(signal_id)
+    await publish_signal_rejected(
+        signal_id=signal_id,
+        reject_reason=reject_reason,
+        telegram_user_id=user_id,
+        telegram_username=username,
+        reaction_time_seconds=reaction_time,
+    )
 
-    logger.info("Signal rejected", signal_id=signal_id)
+    logger.info("Signal rejected", signal_id=signal_id, reason=reject_reason, user_id=user_id)
 
     return ActionResponse(
         success=True,

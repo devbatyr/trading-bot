@@ -41,6 +41,10 @@ class TradeClosedEvent(BaseEvent):
     realized_pnl: float
     realized_pnl_percent: float
 
+    close_reason: Optional[str] = None
+    manually_closed: bool = False
+    closed_by_user_id: Optional[int] = None
+
     closed_at: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -66,3 +70,6 @@ class ClosePositionRequest(BaseEvent):
     trade_id: int
     requested_by: str = "api"
     reason: Optional[str] = None
+    telegram_user_id: Optional[int] = None
+    telegram_username: Optional[str] = None
+    manually_closed: bool = True

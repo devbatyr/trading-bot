@@ -27,14 +27,14 @@ async def lifespan(app: FastAPI):
     setup_logging(level=config.log_level, json_format=config.json_logs)
 
     ws_client = BinanceWebSocketClient()
-    ws_client.connect()
-
     # Subscribe to common pairs by default
     default_symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
     for symbol in default_symbols:
-        ws_client.subscribe(symbol)
+        ws_client.subscribed_symbols.add(symbol)
 
-    logger.info("WebSocket service started")
+    ws_client.connect()
+
+    logger.info("WebSocket service started", subscribed=default_symbols)
 
     yield
 

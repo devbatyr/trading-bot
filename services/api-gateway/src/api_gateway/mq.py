@@ -30,20 +30,42 @@ async def get_mq_client() -> RabbitMQClient:
     return _mq_client
 
 
-async def publish_signal_approved(signal_id: int) -> None:
-    """Publish signal approved event."""
+async def publish_signal_approved(
+    signal_id: int,
+    telegram_user_id: Optional[int] = None,
+    telegram_username: Optional[str] = None,
+    reaction_time_seconds: Optional[int] = None,
+) -> None:
+    """Publish signal approved event with audit metadata."""
     client = await get_mq_client()
-    event = SignalApprovedEvent(signal_id=signal_id)
+    event = SignalApprovedEvent(
+        signal_id=signal_id,
+        telegram_user_id=telegram_user_id,
+        telegram_username=telegram_username,
+        reaction_time_seconds=reaction_time_seconds,
+    )
     await client.publish(ROUTING_KEY_SIGNAL_APPROVED, event)
-    logger.info("Published signal approved", signal_id=signal_id)
+    logger.info("Published signal approved", signal_id=signal_id, user_id=telegram_user_id)
 
 
-async def publish_signal_rejected(signal_id: int) -> None:
-    """Publish signal rejected event."""
+async def publish_signal_rejected(
+    signal_id: int,
+    reject_reason: Optional[str] = None,
+    telegram_user_id: Optional[int] = None,
+    telegram_username: Optional[str] = None,
+    reaction_time_seconds: Optional[int] = None,
+) -> None:
+    """Publish signal rejected event with audit metadata."""
     client = await get_mq_client()
-    event = SignalRejectedEvent(signal_id=signal_id)
+    event = SignalRejectedEvent(
+        signal_id=signal_id,
+        reject_reason=reject_reason,
+        telegram_user_id=telegram_user_id,
+        telegram_username=telegram_username,
+        reaction_time_seconds=reaction_time_seconds,
+    )
     await client.publish(ROUTING_KEY_SIGNAL_REJECTED, event)
-    logger.info("Published signal rejected", signal_id=signal_id)
+    logger.info("Published signal rejected", signal_id=signal_id, reason=reject_reason, user_id=telegram_user_id)
 
 
 async def publish_trigger_scan(triggered_by: str = "api") -> None:
@@ -54,12 +76,25 @@ async def publish_trigger_scan(triggered_by: str = "api") -> None:
     logger.info("Published scan trigger", triggered_by=triggered_by)
 
 
-async def publish_close_request(trade_id: int, requested_by: str = "api") -> None:
-    """Publish a close-position request to order-executor."""
+async def publish_close_request(
+    trade_id: int,
+    requested_by: str = "api",
+    reason: Optional[str] = None,
+    telegram_user_id: Optional[int] = None,
+    telegram_username: Optional[str] = None,
+) -> None:
+    """Publish a close-position request to order-executor with audit info."""
     client = await get_mq_client()
-    event = ClosePositionRequest(trade_id=trade_id, requested_by=requested_by)
+    event = ClosePositionRequest(
+        trade_id=trade_id,
+        requested_by=requested_by,
+        reason=reason,
+        telegram_user_id=telegram_user_id,
+        telegram_username=telegram_username,
+        manually_closed=True,
+    )
     await client.publish(ROUTING_KEY_POSITION_CLOSE, event)
-    logger.info("Published close request", trade_id=trade_id, requested_by=requested_by)
+    logger.info("Published close request", trade_id=trade_id, reason=reason, user_id=telegram_user_id)
 
 
 async def publish_mode_changed(mode: str, source: str, override_until=None) -> None:

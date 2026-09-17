@@ -1,11 +1,12 @@
 """Positions router."""
 
+from datetime import datetime
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import func
 from typing import List, Optional
 
-from shared.models import ExecutedTrade, TradeStatus
+from shared.models import ExecutedTrade, TradeStatus, TraderAction
 from shared.binance_client import BinanceFuturesClient
 from shared.logger import get_logger
 from api_gateway.deps import DBDep
@@ -38,6 +39,8 @@ class PositionResponse(BaseModel):
 
 class ClosePositionRequest(BaseModel):
     reason: Optional[str] = None
+    telegram_user_id: Optional[int] = None
+    telegram_username: Optional[str] = None
 
 
 class ClosePositionResponse(BaseModel):
@@ -130,11 +133,55 @@ async def close_position(trade_id: int, db: DBDep, request: Optional[ClosePositi
     if not trade:
         raise HTTPException(status_code=404, detail="Open position not found")
 
-    try:
-        from api_gateway.mq import publish_close_request
-        await publish_close_request(trade_id, requested_by="api")
+    close_reason = request.reason if request else None
+    user_id = request.telegram_user_id if request else None
+    username = request.telegram_username if request else None
 
-        logger.info("Close request published", trade_id=trade_id, symbol=trade.symbol)
+    # Calculate current price and unrealized PnL snapshot
+    client = BinanceFuturesClient()
+    current_price = None
+    unrealized_pnl = None
+    try:
+        current_price = client.get_ticker_price(trade.symbol)
+        qty = float(trade.entry_quantity or 0.0)
+        if trade.direction == "long":
+            unrealized_pnl = (current_price - trade.entry_price) * qty
+        else:
+            unrealized_pnl = (trade.entry_price - current_price) * qty
+    except Exception:
+        pass
+
+    try:
+        # Record TraderAction audit
+        action = TraderAction(
+            signal_id=trade.signal_id,
+            trade_id=trade.id,
+            telegram_user_id=user_id,
+            telegram_username=username,
+            action_type="position_closed_manual",
+            close_reason=close_reason,
+            market_snapshot={
+                "symbol": trade.symbol,
+                "direction": trade.direction,
+                "entry_price": trade.entry_price,
+                "current_price": current_price,
+            },
+            pnl_at_action=unrealized_pnl,
+            created_at=datetime.utcnow(),
+        )
+        db.add(action)
+        db.commit()
+
+        from api_gateway.mq import publish_close_request
+        await publish_close_request(
+            trade_id=trade_id,
+            requested_by="telegram" if user_id else "api",
+            reason=close_reason,
+            telegram_user_id=user_id,
+            telegram_username=username,
+        )
+
+        logger.info("Close request published with audit", trade_id=trade_id, symbol=trade.symbol, reason=close_reason, user_id=user_id)
 
         return ClosePositionResponse(
             success=True,

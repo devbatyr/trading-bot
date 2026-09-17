@@ -81,7 +81,7 @@ async def main():
     finally:
         # Cleanup
         logger.info("Shutting down...")
-        scheduler.shutdown()
+        await scheduler.shutdown()
         await mq_client.close()
         logger.info("Service stopped")
 

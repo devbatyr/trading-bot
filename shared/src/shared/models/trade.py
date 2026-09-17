@@ -6,7 +6,7 @@ from datetime import datetime
 from enum import Enum as PyEnum
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from shared.models.base import Base
@@ -14,6 +14,7 @@ from shared.models.base import Base
 if TYPE_CHECKING:
     from shared.models.outcome import SignalOutcome
     from shared.models.signal import TradeSignal
+    from shared.models.trader_action import TraderAction
 
 
 class TradeStatus(str, PyEnum):
@@ -79,6 +80,11 @@ class ExecutedTrade(Base):
     opened_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
+    # Manual closure and audit
+    manually_closed: Mapped[bool] = mapped_column(Boolean, default=False)
+    close_reason: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    closed_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+
     # Relations
     signal: Mapped[Optional["TradeSignal"]] = relationship(
         "TradeSignal",
@@ -88,6 +94,11 @@ class ExecutedTrade(Base):
     outcome: Mapped[Optional["SignalOutcome"]] = relationship(
         "SignalOutcome",
         back_populates="executed_trade",
+    )
+    actions: Mapped[list["TraderAction"]] = relationship(
+        "TraderAction",
+        back_populates="trade",
+        cascade="all, delete-orphan",
     )
 
     def __repr__(self) -> str:

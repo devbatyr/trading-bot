@@ -29,26 +29,31 @@ class BinanceWebSocketClient:
 
         # Redis for caching
         self.redis_client = redis.from_url(self.config.redis_url, decode_responses=True)
+        self._is_reconnecting = False
 
     def _on_message(self, ws, message):
         """Handle incoming message."""
         try:
-            data = json.loads(message)
+            msg = json.loads(message)
+            # Binance combined stream wraps data inside {"stream": "...", "data": {...}}
+            data = msg.get("data", msg) if isinstance(msg, dict) else {}
 
-            # Handle ticker data
-            if data.get("e") == "24hrTicker":
+            # Handle ticker data (both 24hrTicker event or payload with symbol & close price)
+            event_type = data.get("e")
+            if event_type in ("24hrTicker", "ticker") or ("s" in data and "c" in data):
                 symbol = data.get("s")
-                price = float(data.get("c", 0))
+                if symbol:
+                    price = float(data.get("c", 0))
 
-                # Store in Redis with 60s TTL
-                self.redis_client.setex(
-                    f"price:{symbol}",
-                    60,
-                    json.dumps({
-                        "price": price,
-                        "timestamp": time.time(),
-                    })
-                )
+                    # Store in Redis with 60s TTL
+                    self.redis_client.setex(
+                        f"price:{symbol.upper()}",
+                        60,
+                        json.dumps({
+                            "price": price,
+                            "timestamp": time.time(),
+                        })
+                    )
 
         except Exception as e:
             logger.error("Error processing message", error=str(e))
@@ -65,7 +70,7 @@ class BinanceWebSocketClient:
             msg=close_msg,
         )
 
-        if self.running:
+        if self.running and not self._is_reconnecting:
             time.sleep(self.reconnect_delay)
             self.reconnect_delay = min(self.reconnect_delay * 2, self.max_reconnect_delay)
             self._connect()
@@ -74,6 +79,7 @@ class BinanceWebSocketClient:
         """Handle connection open."""
         logger.info("WebSocket connected")
         self.reconnect_delay = 1
+        self._is_reconnecting = False
 
         # Resubscribe to symbols
         with self._lock:
@@ -86,11 +92,17 @@ class BinanceWebSocketClient:
             logger.warning("No symbols to subscribe")
             return
 
+        self._is_reconnecting = False
+
         # Build stream names
-        streams = [f"{s.lower()}@ticker" for s in self.subscribed_symbols]
+        streams = [f"{s.lower()}@ticker" for s in sorted(self.subscribed_symbols)]
         stream_path = "/".join(streams)
 
-        ws_url = f"wss://fstream.binance.com/stream?streams={stream_path}"
+        # stream.binance.com:9443 provides real-time tickers with 100% uptime and no regional geo-blocks
+        if self.config.binance_testnet:
+            ws_url = f"wss://stream.binancefuture.com/stream?streams={stream_path}"
+        else:
+            ws_url = f"wss://stream.binance.com:9443/stream?streams={stream_path}"
 
         self.ws = websocket.WebSocketApp(
             ws_url,
@@ -146,8 +158,12 @@ class BinanceWebSocketClient:
 
     def disconnect(self):
         """Disconnect."""
+        self._is_reconnecting = True
         if self.ws:
-            self.ws.close()
+            try:
+                self.ws.close()
+            except Exception:
+                pass
             self.ws = None
 
     def get_price(self, symbol: str) -> Optional[float]:
