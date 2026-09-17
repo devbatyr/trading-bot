@@ -221,23 +221,55 @@ Continuation Patterns:
 
 ### Архитектурная идея
 
+> **Инфраструктура:** Два отдельных сервера:
+> - **Trading Server** — 24/7, k3s кластер со всеми микросервисами
+> - **LLM Server** — AMD 5600, 32GB RAM, 12GB VRAM, Ollama — работает в режиме торговой сессии (09:00–18:00 Алматы)
+
 Новый микросервис `llm-filter` встраивается между `signal-generator` и `telegram-bot`:
 
 ```
-signal-generator                      telegram-bot
-     │                                      ▲
-     │ signal.created.raw                   │ signal.created (filtered)
-     ▼                                      │
-┌────────────────────────────────────────────┐
-│              llm-filter                    │
-│                                            │
-│  1. Получает raw-сигнал из RabbitMQ        │
-│  2. Обогащает контекстом (news, sentiment) │
-│  3. Формирует structured prompt            │
-│  4. Вызывает LLM API                       │
-│  5. Парсит ответ (approve/reject/adjust)   │
-│  6. Публикует в signal.created (или нет)   │
-└────────────────────────────────────────────┘
+                    ┌─────────────────────────────────────────────┐
+                    │         TRADING SERVER (24/7, k3s)          │
+                    │                                             │
+signal-generator    │    ┌──────────────────┐     telegram-bot    │
+     │              │    │    llm-filter     │          ▲          │
+     │ signal.raw   │    │                  │          │          │
+     ▼              │    │ 1. RabbitMQ recv │          │          │
+  RabbitMQ ────────────► │ 2. Enrich context│          │          │
+                    │    │ 3. Build prompt  │          │          │
+                    │    │ 4. Call Ollama ──────────► LLM Server  │
+                    │    │ 5. Parse JSON    │  HTTP    (Ollama)   │
+                    │    │ 6. Grade A/B/C   │          │          │
+                    │    │ 7. Publish ───────────► signal.created │
+                    │    └──────────────────┘          │          │
+                    └─────────────────────────────────────────────┘
+
+                    ┌─────────────────────────────────────────────┐
+                    │     LLM SERVER (AMD 5600 / 32GB / 12GB VRAM)│
+                    │                                             │
+                    │     Ollama (http://llm-server:11434)        │
+                    │     ├── qwen3:14b (основная модель)         │
+                    │     ├── deepseek-r1:14b (reasoning backup)  │
+                    │     └── qwen3:8b (быстрый fallback)         │
+                    │                                             │
+                    │     Режим: 09:00–18:00 Алматы (cron)        │
+                    │     Autostart: systemd timer / cron          │
+                    └─────────────────────────────────────────────┘
+```
+
+#### Отказоустойчивость при недоступности LLM-сервера
+```
+Сценарии:
+├── LLM-сервер выключен (ночь / выходные):
+│   └── llm-filter пропускает сигнал напрямую в telegram-bot
+│       с пометкой "⚠️ LLM offline — raw signal"
+├── LLM-сервер перегружен (timeout > 30s):
+│   └── Fallback на qwen3:8b (быстрее, помещается в RAM)
+│       Если и он не отвечает → пропустить raw
+├── Ollama упал:
+│   └── Health check каждые 60s, авто-перезапуск через systemd
+└── Сеть между серверами недоступна:
+    └── Retry 3 раза с backoff, затем raw passthrough
 ```
 
 ### Идея 3.1 — Structured LLM Analysis Prompt
@@ -294,17 +326,91 @@ signal-generator                      telegram-bot
 }
 ```
 
-### Идея 3.2 — Какую LLM использовать?
+### Идея 3.2 — Выбор модели для Ollama (12GB VRAM)
 
-| Вариант | Плюсы | Минусы | Стоимость |
-|---------|-------|--------|-----------|
-| **GPT-4o-mini** | Быстрый, дешевый, хорошо следует инструкциям | Closed-source, зависимость от OpenAI | ~$0.01 за сигнал |
-| **Claude 3.5 Haiku** | Отличный structured output, быстрый | Closed-source | ~$0.005 за сигнал |
-| **Gemini 2.0 Flash** | Очень дешевый, быстрый | Менее стабилен для structured output | ~$0.003 за сигнал |
-| **Llama 3.1 70B (self-hosted)** | Бесплатно, приватно, нет зависимости | Нужен GPU (A100/H100), сложность деплоя | Инфра ~$200/мес |
-| **Qwen2.5 72B (self-hosted)** | Бесплатно, хорош в финанс-задачах | Тот же вопрос с GPU | Инфра ~$200/мес |
+> **Железо LLM-сервера:** AMD Ryzen 5 5600, 32GB RAM, GPU 12GB VRAM
+> **Уже установлено:** `qwen3.5:9b`, `deepseek-r1:14b`
+> **Задача:** Structured JSON output по торговым сигналам, ~15-30 вызовов в час (скан каждые 15 мин × до 5 сигналов)
 
-**Рекомендация:** Начать с **GPT-4o-mini** или **Gemini Flash** (дешево, быстро, просто). По мере роста данных → fine-tune **Llama 3.1** на своих approve/reject данных.
+#### Модели, которые влезают в 12GB VRAM
+
+| Модель | Квантизация | VRAM | Скорость (tok/s) | JSON quality | Рекомендация |
+|--------|------------|------|-------------------|-------------|--------------|
+| **Qwen3 14B** | Q4_K_M | ~9.5 GB | ~20-25 | ⭐⭐⭐⭐⭐ | 🏆 **ОСНОВНАЯ** |
+| **DeepSeek-R1 14B** | Q4_K_M | ~9.5 GB | ~15-20 | ⭐⭐⭐⭐ | 🔬 Для сложного reasoning |
+| **Qwen3 8B** | Q5_K_M | ~6.5 GB | ~35-45 | ⭐⭐⭐⭐ | ⚡ Быстрый fallback |
+| Gemma 3 12B | Q4_K_M | ~8 GB | ~25-30 | ⭐⭐⭐⭐ | Альтернатива |
+| Mistral Nemo 12B | Q4_K_M | ~8 GB | ~25-30 | ⭐⭐⭐ | Хуже для JSON |
+| Phi-4 14B | Q4_K_M | ~9.5 GB | ~20-25 | ⭐⭐⭐⭐ | Альтернатива |
+
+#### Рекомендуемый стек (установить на LLM-сервер)
+
+```bash
+# Основная модель — лучший structured output в своем классе
+ollama pull qwen3:14b
+
+# Уже есть, оставить — пригодится для deep reasoning
+# deepseek-r1:14b — когда нужен chain-of-thought анализ
+
+# Быстрый fallback — когда основная модель перегружена
+ollama pull qwen3:8b
+
+# Опционально — для A/B тестирования
+ollama pull gemma3:12b
+```
+
+#### Почему Qwen3 14B — лучший выбор
+
+```
+✅ Превосходства:
+├── Лучший structured JSON output среди моделей до 14B
+├── Отлично понимает русский язык
+├── Поддерживает /think mode (включаемый reasoning)
+│   └── Можно отключить thinking для скорости: /no_think
+├── Хорошо работает с финансовыми данными
+├── 9.5 GB VRAM — остается запас для KV-cache
+└── ~20-25 tok/s на 12GB VRAM — ответ за 3-5 секунд
+
+⚡ Сценарии использования моделей:
+├── Обычный скан (каждые 15 мин):
+│   └── Qwen3 14B (/no_think) — быстро, точно
+├── Сигнал с confidence > 75% (потенциально A-grade):
+│   └── DeepSeek-R1 14B — глубокий reasoning, перепроверка
+├── > 3 сигналов в одном скане (очередь):
+│   └── Qwen3 8B — быстрее обработать пачку
+└── A/B тестирование качества:
+    └── Gemma3 12B vs Qwen3 14B — сравнить approve accuracy
+```
+
+#### API-контракт (llm-filter → Ollama)
+
+```python
+# llm-filter делает HTTP POST к Ollama
+import httpx
+
+OLLAMA_URL = "http://llm-server:11434/api/chat"
+
+async def analyze_signal(signal_data: dict) -> dict:
+    response = await httpx.AsyncClient().post(
+        OLLAMA_URL,
+        json={
+            "model": "qwen3:14b",
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": format_signal_prompt(signal_data)}
+            ],
+            "format": "json",        # Ollama native JSON mode
+            "stream": False,
+            "options": {
+                "temperature": 0.3,   # Детерминированный вывод
+                "num_predict": 512,   # Ограничить длину ответа
+                "top_p": 0.9
+            }
+        },
+        timeout=30.0
+    )
+    return parse_llm_response(response.json())
+```
 
 ### Идея 3.3 — News & Sentiment обогащение
 
@@ -324,16 +430,26 @@ signal-generator                      telegram-bot
     └── Профессиональный API для деривативов
 ```
 
-### Идея 3.4 — LLM Caching & Rate Limiting
+### Идея 3.4 — LLM Caching & Rate Limiting (локальный Ollama)
 
 ```
-Кэширование:
+Кэширование (критично — локальный inference медленнее облака):
 ├── Semantic cache по symbol+direction+timerange
 │   └── Если тот же тикер, то же направление, < 30 мин разница
-│       → Вернуть кэшированный ответ (не звать LLM)
-├── Redis TTL 30 минут
-└── Fallback: если LLM недоступен → пропустить сигнал как есть
-    (с пометкой "⚠️ LLM filter unavailable")
+│       → Вернуть кэшированный ответ (не звать Ollama)
+├── Redis TTL 30 минут (на Trading Server)
+├── Модельная очередь:
+│   ├── Max concurrent requests к Ollama: 2 (OLLAMA_NUM_PARALLEL=2)
+│   ├── Queue overflow: переключить на qwen3:8b (быстрее)
+│   └── Приоритизация: high confidence сигналы → первыми
+├── Время ответа бюджет:
+│   ├── Qwen3 14B: ~3-5 сек (норма)
+│   ├── > 15 сек: fallback на qwen3:8b
+│   └── > 30 сек: пропустить raw signal
+└── LLM-сервер offline (ночь / выходные):
+    ├── llm-filter НЕ блокирует pipeline
+    ├── Сигнал проходит с пометкой "⚠️ Без LLM-анализа"
+    └── Health check: GET http://llm-server:11434/api/tags (60s interval)
 ```
 
 ### Идея 3.5 — Грейды сигналов в Telegram
@@ -502,6 +618,51 @@ Neutral         🟡 Held capital     🟡 Saved time
 Логирование: каждое изменение записывается в audit_log
 ```
 
+### Идея 4.6 — Локальный Fine-tune LLM на своих данных (LoRA)
+
+Главное преимущество своего LLM-сервера — возможность дообучить модель на собственных торговых данных:
+
+```
+Когда запускать: после накопления 500+ trader actions (2-3 месяца)
+
+Что дообучаем:
+├── Qwen3 8B (меньшая модель — быстрее файнтюнится)
+│   └── LoRA/QLoRA адаптер — не меняем базовые веса
+│       ├── VRAM для тренировки: ~10-11 GB (влезет в 12GB)
+│       ├── Время: ~2-4 часа на 1000 примеров
+│       └── Инструмент: Unsloth (2x быстрее, 60% меньше RAM)
+│
+├── Датасет для обучения:
+│   ├── Input: structured prompt с индикаторами (как в 3.1)
+│   ├── Output: JSON с решением трейдера
+│   │   ├── approved + tp_hit → "высокое качество, рекомендую"
+│   │   ├── approved + sl_hit → "риски недооценены, осторожно"
+│   │   ├── rejected (с причиной) → "отклонить: {причина}"
+│   │   └── manually_closed → "закрыть раньше: {причина}"
+│   └── Фильтрация: только actions с outcome (знаем результат)
+│
+├── Pipeline:
+│   ├── 1. Export данных из PostgreSQL → JSONL
+│   ├── 2. Форматирование в chat format (system/user/assistant)
+│   ├── 3. QLoRA fine-tune через Unsloth на LLM-сервере
+│   ├── 4. Оценка на held-out set (20% данных)
+│   ├── 5. Сохранение адаптера: ollama create trading-qwen3 -f Modelfile
+│   └── 6. A/B тест: base qwen3:14b vs fine-tuned trading-qwen3:8b
+│
+└── Результат: модель, которая "думает как ты"
+    ├── Знает твои предпочтения по тикерам
+    ├── Учитывает твой стиль (агрессивный / консервативный)
+    ├── Понимает какие сетапы ты отвергаешь
+    └── Со временем улучшается
+```
+
+**Периодичность ретрейна:**
+```
+├── Еженедельно: экспорт новых данных, ретрейн адаптера (~2-4 часа ночью)
+├── Ежемесячно: полная оценка качества, сравнение с base model
+└── Триггер: если accuracy падает ниже 70% → принудительный ретрейн
+```
+
 ---
 
 ## Часть V — ДОПОЛНИТЕЛЬНЫЕ ИДЕИ
@@ -668,23 +829,25 @@ Morning Briefing v2:
 - [ ] Reject-причины в Telegram UI (inline кнопки)
 - [ ] Логирование `telegram_user_id` во всех действиях
 
-### Приоритет 3 — LLM Filter сервис (3-5 дней)
-> Качественный скачок в фильтрации
+### Приоритет 3 — LLM Filter сервис + LLM-сервер (4-6 дней)
+> Качественный скачок в фильтрации — полностью локально, без API-зависимостей
 
-- [ ] Микросервис `llm-filter`
-- [ ] Structured prompt + JSON parsing
-- [ ] Грейды сигналов A/B/C
-- [ ] Кэширование LLM ответов в Redis
-- [ ] Fallback при недоступности LLM
+- [ ] **LLM-сервер:** `ollama pull qwen3:14b`, `qwen3:8b` + warmup скрипт (это должен сделать я - хозяин серверов)
+- [ ] **Trading-сервер:** микросервис `llm-filter` (RabbitMQ consumer + Ollama HTTP client)
+- [ ] Structured prompt + JSON parsing + retry logic
+- [ ] Грейды сигналов A/B/C в Telegram
+- [ ] Кэширование ответов в Redis (TTL 30 мин)
+- [ ] Fallback: LLM offline → raw passthrough с пометкой ⚠️
+- [ ] Health check Ollama + авто-переключение qwen3:14b → qwen3:8b при timeout
 
 ### Приоритет 4 — Adaptive Learning (5-7 дней)
 > Система становится умнее со временем
 
-- [ ] Preference Learning Model (LightGBM)
+- [ ] Preference Learning Model (LightGBM на Trading Server)
 - [ ] Outcome-Based Learning pipeline
-- [ ] Авто-калибровка порогов
-- [ ] Еженедельный ретрейн
+- [ ] Авто-калибровка порогов (еженедельно)
 - [ ] Dashboard метрик модели
+- [ ] **Milestone (через 2-3 месяца):** QLoRA fine-tune Qwen3 8B на LLM-сервере
 
 ### Приоритет 5 — Продвинутые фичи (ongoing)
 > Долгосрочное развитие
@@ -695,3 +858,12 @@ Morning Briefing v2:
 - [ ] Morning Briefing v2
 - [ ] Telegram Dashboard v2
 - [ ] Prometheus + Grafana
+
+---
+
+> [!NOTE]
+> **Инфраструктура:**
+> - **Trading Server** — 24/7, k3s, все микросервисы + PostgreSQL + RabbitMQ + Redis
+> - **LLM Server** — AMD 5600, 32GB RAM, 12GB VRAM, Ollama — работает в часы торговой сессии (09:00–18:00 Алматы)
+> - Связь между серверами: HTTP (Ollama API на порту 11434)
+> - Нулевая зависимость от внешних API — всё локальное
