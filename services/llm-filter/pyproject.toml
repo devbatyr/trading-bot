@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "llm-filter"
+version = "0.1.0"
+description = "LLM-Filter service using Ollama for trading signal analysis and grading"
+requires-python = ">=3.12"
+dependencies = [
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/llm_filter"]
+
+[tool.hatch.metadata]
+allow-direct-references = true

@@ -25,15 +25,19 @@ def get_engine() -> object:
         config = get_config()
         connect_args = {}
 
+        db_url = config.database_url
+        if db_url.startswith("postgresql://"):
+            db_url = db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
+
         # SQLite specific args
-        if "sqlite" in config.database_url:
+        if "sqlite" in db_url:
             connect_args = {
                 "check_same_thread": False,
                 "timeout": 30,
             }
 
         _engine = create_engine(
-            config.database_url,
+            db_url,
             echo=False,
             connect_args=connect_args,
             pool_pre_ping=True,  # Verify connections before using

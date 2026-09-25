@@ -59,7 +59,7 @@ services:
       dockerfile: services/api-gateway/Dockerfile
     command: ["alembic", "upgrade", "head"]
     environment: &app-env
-      DATABASE_URL: postgresql://trading:trading@postgres:5432/trading
+      DATABASE_URL: postgresql+psycopg2://trading:trading@postgres:5432/trading
       RABBITMQ_URL: amqp://trading:trading@rabbitmq:5672/
       REDIS_URL: redis://redis:6379/0
       API_HOST: 0.0.0.0
@@ -75,6 +75,9 @@ services:
       SCAN_INTERVAL_MINUTES: ${SCAN_INTERVAL_MINUTES:-15}
       RESOLVE_INTERVAL_MINUTES: ${RESOLVE_INTERVAL_MINUTES:-30}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      OLLAMA_URL: ${OLLAMA_URL:-http://192.168.1.20:11434}
+      LLM_MODEL: ${LLM_MODEL:-qwen3.5:9b}
+      LLM_ENABLED: ${LLM_ENABLED:-true}
     depends_on:
       postgres:
         condition: service_healthy
@@ -109,6 +112,23 @@ services:
       postgres:
         condition: service_healthy
       rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  llm-filter:
+    build:
+      context: .
+      dockerfile: services/llm-filter/Dockerfile
+    container_name: trading-llm-filter
+    environment: *app-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
     restart: unless-stopped
 

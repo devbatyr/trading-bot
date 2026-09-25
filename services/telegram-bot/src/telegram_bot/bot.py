@@ -682,15 +682,33 @@ class TradingTelegramBot:
     # Notification methods
 
     async def notify_signal(self, signal_data: dict):
-        """Send signal notification."""
+        """Send signal notification with LLM grading and analysis."""
         if not self.application or not self.chat_id:
             return
 
-        emoji = "🟢" if signal_data["direction"] == "long" else "🔴"
+        direction_emoji = "🟢" if signal_data["direction"] == "long" else "🔴"
+        grade = signal_data.get("llm_grade")
+        llm_analysis = signal_data.get("llm_analysis") or {}
+        bypassed = signal_data.get("llm_bypassed", False)
+
+        grade_badges = {
+            "A": "🟢 Grade A (Сильный сетап)",
+            "B": "🟡 Grade B (Умеренный сетап)",
+            "C": "🔴 Grade C (Слабый/рискованный)",
+        }
+
+        header = f"🚨 New Signal #{signal_data['signal_id']}"
+        if grade and grade in grade_badges:
+            score = llm_analysis.get("quality_score")
+            rec = llm_analysis.get("recommendation", "")
+            score_str = f" | Скор: {score}/10 [{rec}]" if score else ""
+            header += f"\n🏆 {grade_badges[grade]}{score_str}"
+        elif bypassed:
+            header += "\n⚠️ LLM offline / timeout — Raw Signal"
 
         text = (
-            f"🚨 New Signal #{signal_data['signal_id']}\n\n"
-            f"{emoji} {signal_data['symbol']} | {signal_data['direction'].upper()}\n"
+            f"{header}\n\n"
+            f"{direction_emoji} {signal_data['symbol']} | {signal_data['direction'].upper()}\n"
             f"Confidence: {signal_data['confidence']:.1f}%\n\n"
             f"Entry: ${signal_data['entry_price']:,.4f}\n"
             f"SL: ${signal_data['stop_loss']:,.4f}\n"
@@ -699,10 +717,32 @@ class TradingTelegramBot:
         )
 
         if signal_data.get("higher_tf_trend"):
-            text += f"\nHigher TF: {signal_data['higher_tf_trend']}"
+            text += f"Higher TF: {signal_data['higher_tf_trend']}\n"
 
-        if signal_data.get("funding_rate"):
-            text += f"\nFunding: {signal_data['funding_rate']:.4%}"
+        if signal_data.get("funding_rate") is not None:
+            text += f"Funding: {signal_data['funding_rate']:.4%}\n"
+
+        if llm_analysis and not bypassed:
+            reasoning = llm_analysis.get("reasoning")
+            risks = llm_analysis.get("risks", [])
+            tags = llm_analysis.get("tags", [])
+            adj_sl = llm_analysis.get("adjusted_sl")
+            adj_tp = llm_analysis.get("adjusted_tp")
+
+            text += "\n🧠 Анализ LLM (Qwen 3.5):\n"
+            if reasoning:
+                text += f"💬 {reasoning}\n"
+            if risks:
+                text += f"⚠️ Риски: {'; '.join(risks[:2])}\n"
+            if adj_sl or adj_tp:
+                adj_text = []
+                if adj_sl:
+                    adj_text.append(f"SL: ${adj_sl:,.4f}")
+                if adj_tp:
+                    adj_text.append(f"TP: ${adj_tp:,.4f}")
+                text += f"💡 Коррекция: {', '.join(adj_text)}\n"
+            if tags:
+                text += f"🏷️ {' '.join(f'#{t}' for t in tags[:4])}\n"
 
         keyboard = [
             [

@@ -70,6 +70,14 @@ class Config(BaseSettings):
     log_level: str = "INFO"
     json_logs: bool = False
 
+    # LLM Filter & Ollama
+    llm_enabled: bool = True
+    ollama_url: str = "http://192.168.1.20:11434"
+    llm_model: str = "qwen3.5:9b"
+    llm_timeout_seconds: float = 15.0
+    llm_cache_ttl_seconds: int = 1800  # 30 min
+    llm_min_grade_for_telegram: str = "B"  # Allow A and B (C in digest or omitted)
+
 
 @lru_cache()
 def get_config() -> Config:

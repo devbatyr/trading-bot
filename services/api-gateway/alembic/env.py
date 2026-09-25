@@ -21,7 +21,10 @@ target_metadata = Base.metadata
 
 # Get database URL from environment
 app_config = get_config()
-config.set_main_option("sqlalchemy.url", app_config.database_url)
+db_url = app_config.database_url
+if db_url.startswith("postgresql://"):
+    db_url = db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
+config.set_main_option("sqlalchemy.url", db_url)
 
 
 def run_migrations_offline() -> None:

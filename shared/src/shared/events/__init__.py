@@ -1,6 +1,7 @@
 """Event schemas for RabbitMQ messaging."""
 
 from shared.events.signal import (
+    SignalRawEvent,
     SignalCreatedEvent,
     SignalApprovedEvent,
     SignalRejectedEvent,
@@ -20,6 +21,7 @@ from shared.events.base import BaseEvent
 
 __all__ = [
     "BaseEvent",
+    "SignalRawEvent",
     "SignalCreatedEvent",
     "SignalApprovedEvent",
     "SignalRejectedEvent",

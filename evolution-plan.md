@@ -248,9 +248,8 @@ signal-generator    │    ┌────────────────�
                     │     LLM SERVER (AMD 5600 / 32GB / 12GB VRAM)│
                     │                                             │
                     │     Ollama (http://llm-server:11434)        │
-                    │     ├── qwen3:14b (основная модель)         │
-                    │     ├── deepseek-r1:14b (reasoning backup)  │
-                    │     └── qwen3:8b (быстрый fallback)         │
+                    │     ├── qwen3.5:9b (основная модель, уже есть)  │
+                    │     └── deepseek-r1:14b (reasoning backup)      │
                     │                                             │
                     │     Режим: 09:00–18:00 Алматы (cron)        │
                     │     Autostart: systemd timer / cron          │
@@ -263,9 +262,8 @@ signal-generator    │    ┌────────────────�
 ├── LLM-сервер выключен (ночь / выходные):
 │   └── llm-filter пропускает сигнал напрямую в telegram-bot
 │       с пометкой "⚠️ LLM offline — raw signal"
-├── LLM-сервер перегружен (timeout > 30s):
-│   └── Fallback на qwen3:8b (быстрее, помещается в RAM)
-│       Если и он не отвечает → пропустить raw
+├── LLM-сервер перегружен / timeout (> 15s):
+│   └── 1 retry (10s), затем passthrough с пометкой "⚠️ LLM timeout — raw signal"
 ├── Ollama упал:
 │   └── Health check каждые 60s, авто-перезапуск через systemd
 └── Сеть между серверами недоступна:
@@ -336,50 +334,38 @@ signal-generator    │    ┌────────────────�
 
 | Модель | Квантизация | VRAM | Скорость (tok/s) | JSON quality | Рекомендация |
 |--------|------------|------|-------------------|-------------|--------------|
-| **Qwen3 14B** | Q4_K_M | ~9.5 GB | ~20-25 | ⭐⭐⭐⭐⭐ | 🏆 **ОСНОВНАЯ** |
-| **DeepSeek-R1 14B** | Q4_K_M | ~9.5 GB | ~15-20 | ⭐⭐⭐⭐ | 🔬 Для сложного reasoning |
-| **Qwen3 8B** | Q5_K_M | ~6.5 GB | ~35-45 | ⭐⭐⭐⭐ | ⚡ Быстрый fallback |
+| **Qwen3.5 9B** | Q4_K_M | ~6.5 GB | ~35-45 | ⭐⭐⭐⭐⭐ | 🏆 **ОСНОВНАЯ (уже установлена)** |
+| **DeepSeek-R1 14B** | Q4_K_M | ~9.5 GB | ~15-20 | ⭐⭐⭐⭐ | 🔬 Для сложного reasoning (уже установлена) |
 | Gemma 3 12B | Q4_K_M | ~8 GB | ~25-30 | ⭐⭐⭐⭐ | Альтернатива |
-| Mistral Nemo 12B | Q4_K_M | ~8 GB | ~25-30 | ⭐⭐⭐ | Хуже для JSON |
 | Phi-4 14B | Q4_K_M | ~9.5 GB | ~20-25 | ⭐⭐⭐⭐ | Альтернатива |
 
-#### Рекомендуемый стек (установить на LLM-сервер)
+#### Рекомендуемый стек (LLM-сервер)
 
 ```bash
-# Основная модель — лучший structured output в своем классе
-ollama pull qwen3:14b
+# Основная модель — уже установлена на сервере
+ollama list  # qwen3.5:9b уже в наличии
 
 # Уже есть, оставить — пригодится для deep reasoning
 # deepseek-r1:14b — когда нужен chain-of-thought анализ
-
-# Быстрый fallback — когда основная модель перегружена
-ollama pull qwen3:8b
-
-# Опционально — для A/B тестирования
-ollama pull gemma3:12b
 ```
 
-#### Почему Qwen3 14B — лучший выбор
+#### Почему Qwen3.5 9B — лучший выбор
 
 ```
 ✅ Превосходства:
-├── Лучший structured JSON output среди моделей до 14B
-├── Отлично понимает русский язык
-├── Поддерживает /think mode (включаемый reasoning)
-│   └── Можно отключить thinking для скорости: /no_think
-├── Хорошо работает с финансовыми данными
-├── 9.5 GB VRAM — остается запас для KV-cache
-└── ~20-25 tok/s на 12GB VRAM — ответ за 3-5 секунд
+├── Поколение 3.5 превосходит старые 8B и 14B по рассуждениям и следованию инструкциям
+├── Идеальный structured JSON output
+├── Отлично понимает русский язык и контекст торговых стратегий
+├── ~6.5 GB VRAM — оставляет большой запас под context window и KV-cache
+└── ~35-45 tok/s на 12GB VRAM — супербыстрый ответ за 2-3 секунды
 
 ⚡ Сценарии использования моделей:
 ├── Обычный скан (каждые 15 мин):
-│   └── Qwen3 14B (/no_think) — быстро, точно
-├── Сигнал с confidence > 75% (потенциально A-grade):
+│   └── Qwen3.5 9B — быстро, точно, низкая задержка
+├── Сигнал с особым рыночным контекстом / сложная ситуация:
 │   └── DeepSeek-R1 14B — глубокий reasoning, перепроверка
-├── > 3 сигналов в одном скане (очередь):
-│   └── Qwen3 8B — быстрее обработать пачку
-└── A/B тестирование качества:
-    └── Gemma3 12B vs Qwen3 14B — сравнить approve accuracy
+└── Offline / timeout fallback:
+    └── Bypass passthrough ("⚠️ Без LLM-анализа")
 ```
 
 #### API-контракт (llm-filter → Ollama)
@@ -394,7 +380,7 @@ async def analyze_signal(signal_data: dict) -> dict:
     response = await httpx.AsyncClient().post(
         OLLAMA_URL,
         json={
-            "model": "qwen3:14b",
+            "model": "qwen3.5:9b",
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": format_signal_prompt(signal_data)}
@@ -407,7 +393,7 @@ async def analyze_signal(signal_data: dict) -> dict:
                 "top_p": 0.9
             }
         },
-        timeout=30.0
+        timeout=15.0
     )
     return parse_llm_response(response.json())
 ```
@@ -440,12 +426,11 @@ async def analyze_signal(signal_data: dict) -> dict:
 ├── Redis TTL 30 минут (на Trading Server)
 ├── Модельная очередь:
 │   ├── Max concurrent requests к Ollama: 2 (OLLAMA_NUM_PARALLEL=2)
-│   ├── Queue overflow: переключить на qwen3:8b (быстрее)
 │   └── Приоритизация: high confidence сигналы → первыми
 ├── Время ответа бюджет:
-│   ├── Qwen3 14B: ~3-5 сек (норма)
-│   ├── > 15 сек: fallback на qwen3:8b
-│   └── > 30 сек: пропустить raw signal
+│   ├── Qwen3.5 9B: ~2-4 сек (норма)
+│   ├── > 15 сек: 1 retry (таймаут 10s)
+│   └── > 25 сек суммарно: fallback на raw signal ("⚠️ LLM timeout")
 └── LLM-сервер offline (ночь / выходные):
     ├── llm-filter НЕ блокирует pipeline
     ├── Сигнал проходит с пометкой "⚠️ Без LLM-анализа"
@@ -646,8 +631,8 @@ Neutral         🟡 Held capital     🟡 Saved time
 │   ├── 2. Форматирование в chat format (system/user/assistant)
 │   ├── 3. QLoRA fine-tune через Unsloth на LLM-сервере
 │   ├── 4. Оценка на held-out set (20% данных)
-│   ├── 5. Сохранение адаптера: ollama create trading-qwen3 -f Modelfile
-│   └── 6. A/B тест: base qwen3:14b vs fine-tuned trading-qwen3:8b
+│   ├── 5. Сохранение адаптера: ollama create trading-qwen3.5 -f Modelfile
+│   └── 6. A/B тест: base qwen3.5:9b vs fine-tuned trading-qwen3.5:9b
 │
 └── Результат: модель, которая "думает как ты"
     ├── Знает твои предпочтения по тикерам
@@ -832,13 +817,13 @@ Morning Briefing v2:
 ### Приоритет 3 — LLM Filter сервис + LLM-сервер (4-6 дней)
 > Качественный скачок в фильтрации — полностью локально, без API-зависимостей
 
-- [ ] **LLM-сервер:** `ollama pull qwen3:14b`, `qwen3:8b` + warmup скрипт (это должен сделать я - хозяин серверов)
+- [ ] **LLM-сервер:** `qwen3.5:9b` (уже установлена) + warmup скрипт (это должен сделать я - хозяин серверов)
 - [ ] **Trading-сервер:** микросервис `llm-filter` (RabbitMQ consumer + Ollama HTTP client)
 - [ ] Structured prompt + JSON parsing + retry logic
 - [ ] Грейды сигналов A/B/C в Telegram
 - [ ] Кэширование ответов в Redis (TTL 30 мин)
 - [ ] Fallback: LLM offline → raw passthrough с пометкой ⚠️
-- [ ] Health check Ollama + авто-переключение qwen3:14b → qwen3:8b при timeout
+- [ ] Health check Ollama + fallback на bypass при timeout (> 15s)
 
 ### Приоритет 4 — Adaptive Learning (5-7 дней)
 > Система становится умнее со временем
@@ -847,7 +832,7 @@ Morning Briefing v2:
 - [ ] Outcome-Based Learning pipeline
 - [ ] Авто-калибровка порогов (еженедельно)
 - [ ] Dashboard метрик модели
-- [ ] **Milestone (через 2-3 месяца):** QLoRA fine-tune Qwen3 8B на LLM-сервере
+- [ ] **Milestone (через 2-3 месяца):** QLoRA fine-tune Qwen3.5 9B на LLM-сервере
 
 ### Приоритет 5 — Продвинутые фичи (ongoing)
 > Долгосрочное развитие

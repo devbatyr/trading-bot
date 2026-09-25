@@ -12,7 +12,7 @@ import pandas_ta as ta
 from shared.binance_client import AsyncBinanceFuturesClient, BinanceFuturesClient
 from shared.config import get_config
 from shared.database import get_db
-from shared.events import SignalCreatedEvent
+from shared.events import SignalCreatedEvent, SignalRawEvent
 from shared.logger import get_logger
 from shared.models import (
     TradeSignal,
@@ -22,7 +22,7 @@ from shared.models import (
     TradeStatus,
     MarketDataCache,
 )
-from shared.mq import RabbitMQClient, ROUTING_KEY_SIGNAL_CREATED
+from shared.mq import RabbitMQClient, ROUTING_KEY_SIGNAL_CREATED, ROUTING_KEY_SIGNAL_RAW
 
 from signal_generator.config import service_config
 from signal_generator.direction import DirectionDetector, DirectionVoteResult
@@ -593,30 +593,69 @@ class MarketScanner:
             if res:
                 signal_id = self._save_signal(res)
                 if signal_id:
-                    event = SignalCreatedEvent(
-                        signal_id=signal_id,
-                        symbol=res.symbol,
-                        direction=res.direction,
-                        confidence=res.confidence,
-                        entry_price=res.entry_price,
-                        stop_loss=res.stop_loss,
-                        take_profit=res.take_profit,
-                        risk_reward_ratio=res.risk_reward_ratio,
-                        higher_tf_trend=res.higher_tf_trend,
-                        funding_rate=res.funding_rate,
-                        technical_score=res.technical_score,
-                    )
-
-                    await mq_client.publish(ROUTING_KEY_SIGNAL_CREATED, event)
-                    signals_found += 1
-                    logger.info(
-                        "Phase 1 signal created and published",
-                        signal_id=signal_id,
-                        symbol=res.symbol,
-                        direction=res.direction,
-                        confidence=res.confidence,
-                        confluences=res.confluences,
-                    )
+                    if self.config.llm_enabled:
+                        market_structure_dict = {
+                            "structure": res.market_structure,
+                            "bos": res.bos,
+                            "choch": res.choch,
+                            "order_block": res.order_block,
+                            "regime": res.market_regime,
+                            "patterns": res.candlestick_patterns,
+                            "btc_correlation": res.btc_correlation,
+                        }
+                        raw_event = SignalRawEvent(
+                            signal_id=signal_id,
+                            symbol=res.symbol,
+                            direction=res.direction,
+                            confidence=res.confidence,
+                            entry_price=res.entry_price,
+                            stop_loss=res.stop_loss,
+                            take_profit=res.take_profit,
+                            risk_reward_ratio=res.risk_reward_ratio,
+                            higher_tf_trend=res.higher_tf_trend,
+                            funding_rate=res.funding_rate,
+                            technical_score=res.technical_score,
+                            market_structure=market_structure_dict,
+                            indicators=res.indicators,
+                            confluences=res.confluences,
+                            news_sentiment=res.news_sentiment,
+                            news_titles=res.news_titles,
+                        )
+                        await mq_client.publish(ROUTING_KEY_SIGNAL_RAW, raw_event)
+                        signals_found += 1
+                        logger.info(
+                            "Signal published to LLM filter queue",
+                            signal_id=signal_id,
+                            symbol=res.symbol,
+                            direction=res.direction,
+                            confidence=res.confidence,
+                            confluences=res.confluences,
+                        )
+                    else:
+                        event = SignalCreatedEvent(
+                            signal_id=signal_id,
+                            symbol=res.symbol,
+                            direction=res.direction,
+                            confidence=res.confidence,
+                            entry_price=res.entry_price,
+                            stop_loss=res.stop_loss,
+                            take_profit=res.take_profit,
+                            risk_reward_ratio=res.risk_reward_ratio,
+                            higher_tf_trend=res.higher_tf_trend,
+                            funding_rate=res.funding_rate,
+                            technical_score=res.technical_score,
+                            llm_bypassed=True,
+                        )
+                        await mq_client.publish(ROUTING_KEY_SIGNAL_CREATED, event)
+                        signals_found += 1
+                        logger.info(
+                            "Signal created and published (LLM bypass)",
+                            signal_id=signal_id,
+                            symbol=res.symbol,
+                            direction=res.direction,
+                            confidence=res.confidence,
+                            confluences=res.confluences,
+                        )
 
         duration = (datetime.now(timezone.utc) - start_time).total_seconds()
         logger.info(

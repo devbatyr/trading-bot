@@ -2,6 +2,7 @@
 
 from shared.mq.client import RabbitMQClient, get_rabbitmq_client
 from shared.mq.constants import (
+    QUEUE_SIGNAL_RAW,
     QUEUE_SIGNAL_CREATED,
     QUEUE_SIGNAL_APPROVED,
     QUEUE_SIGNAL_REJECTED,
@@ -14,6 +15,7 @@ from shared.mq.constants import (
     QUEUE_MODE_CHANGED,
     QUEUE_MORNING_BRIEFING,
     EXCHANGE_TRADING,
+    ROUTING_KEY_SIGNAL_RAW,
     ROUTING_KEY_SIGNAL_CREATED,
     ROUTING_KEY_SIGNAL_APPROVED,
     ROUTING_KEY_SIGNAL_REJECTED,
@@ -31,6 +33,7 @@ __all__ = [
     "RabbitMQClient",
     "get_rabbitmq_client",
     # Queues
+    "QUEUE_SIGNAL_RAW",
     "QUEUE_SIGNAL_CREATED",
     "QUEUE_SIGNAL_APPROVED",
     "QUEUE_SIGNAL_REJECTED",
@@ -45,6 +48,7 @@ __all__ = [
     # Exchange
     "EXCHANGE_TRADING",
     # Routing keys
+    "ROUTING_KEY_SIGNAL_RAW",
     "ROUTING_KEY_SIGNAL_CREATED",
     "ROUTING_KEY_SIGNAL_APPROVED",
     "ROUTING_KEY_SIGNAL_REJECTED",

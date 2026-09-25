@@ -8,8 +8,38 @@ from pydantic import Field
 from shared.events.base import BaseEvent
 
 
+class SignalRawEvent(BaseEvent):
+    """Emitted when raw signal is generated before LLM analysis."""
+
+    event_type: Literal["signal.raw"] = "signal.raw"
+
+    signal_id: int
+    symbol: str
+    direction: str  # long/short
+    confidence: float
+
+    entry_price: float
+    stop_loss: float
+    take_profit: float
+    risk_reward_ratio: float
+
+    # Context & Technicals
+    higher_tf_trend: Optional[str] = None
+    funding_rate: Optional[float] = None
+    market_structure: Optional[dict[str, Any]] = None
+    technical_score: Optional[float] = None
+    indicators: Optional[dict[str, Any]] = None
+    confluences: Optional[list[str]] = None
+
+    # News
+    news_sentiment: Optional[str] = None
+    news_titles: Optional[list[str]] = None
+
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 class SignalCreatedEvent(BaseEvent):
-    """Emitted when a new trading signal is generated."""
+    """Emitted when a trading signal is ready (after LLM enrichment or bypass)."""
 
     event_type: Literal["signal.created"] = "signal.created"
 
@@ -28,6 +58,11 @@ class SignalCreatedEvent(BaseEvent):
     funding_rate: Optional[float] = None
     market_structure: Optional[dict[str, Any]] = None
     technical_score: Optional[float] = None
+
+    # LLM Analysis
+    llm_grade: Optional[str] = None  # A, B, C
+    llm_analysis: Optional[dict[str, Any]] = None
+    llm_bypassed: bool = False
 
     # News
     news_sentiment: Optional[str] = None
