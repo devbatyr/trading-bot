@@ -46,6 +46,10 @@ async def main() -> None:
     init_db()
     logger.info("Database initialized")
 
+    # Start Prometheus metrics server (TASK-5.6)
+    from shared.metrics import start_service_metrics
+    start_service_metrics(8015)
+
     # 2. Initialize Redis client
     redis_client: Optional[aioredis.Redis] = None
     try:

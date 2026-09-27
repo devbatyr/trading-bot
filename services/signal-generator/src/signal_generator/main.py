@@ -26,6 +26,10 @@ async def main():
     # Initialize database
     init_db()
 
+    # Start Prometheus metrics server (TASK-5.6)
+    from shared.metrics import start_service_metrics
+    start_service_metrics(8011)
+
     # Connect to RabbitMQ
     mq_client = await get_rabbitmq_client()
     logger.info("Connected to RabbitMQ")

@@ -25,6 +25,10 @@ async def main():
     # Initialize database
     init_db()
 
+    # Start Prometheus metrics server (TASK-5.6)
+    from shared.metrics import start_service_metrics
+    start_service_metrics(8013)
+
     # Backfill decision quadrants if any missing (TASK-4.2)
     try:
         from signal_tracker.feedback import FeedbackLoopService

@@ -1,146 +1,140 @@
-# Локальная разработка
+# Руководство по локальной разработке
 
-Запуск всей платформы на ноутбуке через Docker Compose.
+Инструкции по развертыванию, отладке и локальному тестированию всех микросервисов платформы с использованием Docker Compose и виртуальных окружений Python.
 
-## Быстрый старт
+---
 
+## Быстрый старт (Docker Compose)
+
+### 1. Подготовка конфигурации
 ```bash
-# 1. Скопировать настройки (опционально - работает и без ключей в DRY_RUN)
+# Скопировать пример переменных окружения
 cp .env.example .env
-# Отредактировать .env: вставить Binance/Telegram ключи
+```
+В файле `.env` можно указать ключи Binance Futures (или оставить пустыми для работы в режиме `DRY_RUN=true`), токен Telegram-бота и адрес LLM-сервера (по умолчанию `http://192.168.1.20:11434`).
 
-# 2. Поднять всё
-docker compose up -d
+### 2. Запуск контейнеров
+```bash
+# Сборка и фоновый запуск всех микросервисов
+docker compose up -d --build
 
-# 3. Проверить статус
+# Проверка статуса сервисов
 docker compose ps
 ```
 
-Все контейнеры должны быть `healthy`/`running` через ~30-60 секунд (первая сборка образов дольше).
+Контейнеры перейдут в статус `running`/`healthy` в течение 30–60 секунд.
 
-## Что поднимается
+---
 
-| Сервис | Адрес | Назначение |
-|--------|-------|------------|
-| API Gateway | http://localhost:8000 | REST API |
-| RabbitMQ UI | http://localhost:15672 | Очереди (login: trading / trading) |
-| PostgreSQL | localhost:5432 | База (trading / trading / trading) |
-| Redis | localhost:6379 | Кэш цен |
-| WebSocket Service | http://localhost:8001 | Real-time цены |
+## Таблица локальных сервисов и портов
 
-## Проверка работы
+| Сервис | Локальный адрес | Назначение |
+|--------|-----------------|------------|
+| **API Gateway** | `http://localhost:8000` | REST API, OpenAPI docs (`/docs`), метрики (`/metrics`) |
+| **RabbitMQ Management** | `http://localhost:15672` | Очереди сообщений (логин: `trading` / пароль: `trading`) |
+| **PostgreSQL** | `localhost:5432` | База данных (база: `trading`, пользователь: `trading`) |
+| **Redis** | `localhost:6379` | Кэш цен, семантический кэш LLM, настройки сессий |
+| **WebSocket Service** | `http://localhost:8001` | Трансляция live-тикера Binance Futures |
+| **LLM Filter** | Внутренний контейнер | Валидация сигналов через Ollama и новостной фон |
+| **Signal Generator** | Внутренний контейнер | Сканер Top-30 пар, технический скоринг, свечные паттерны |
+| **Order Executor** | Внутренний контейнер | Исполнение ордеров, частичный TP/SL, риск-менеджмент |
+| **Signal Tracker** | Внутренний контейнер | Определение исходов сделок и матрица обратной связи |
+| **Telegram Bot** | Внутренний контейнер | Dashboard v2, нативное меню, сбор причин решений |
+
+---
+
+## Проверка работоспособности через API
 
 ```bash
-# Health check
+# 1. Проверка доступности API Gateway
 curl http://localhost:8000/health
 
-# Список сигналов
-curl http://localhost:8000/api/v1/signals
-
-# Статистика
-curl http://localhost:8000/api/v1/stats/summary
-
-# Текущая цена (websocket-service)
-curl http://localhost:8001/price/BTCUSDT
-
-# Режим работы
+# 2. Получение текущего торгового режима
 curl http://localhost:8000/api/v1/mode
 
-# Переключить в quiet
-curl -X POST http://localhost:8000/api/v1/mode \
+# 3. Список ожидающих подтверждения сигналов
+curl http://localhost:8000/api/v1/signals?status=pending
+
+# 4. Проверка котировки из WebSocket сервиса
+curl http://localhost:8001/price/BTCUSDT
+
+# 5. Запуск бэктеста по историческим данным
+curl -X POST http://localhost:8000/api/v1/stats/backtest \
   -H "Content-Type: application/json" \
-  -d '{"mode":"quiet"}'
+  -d '{"symbol": "BTCUSDT", "timeframe": "15m", "days": 7, "initial_balance": 1000.0}'
 ```
 
-## Логи
+---
+
+## Логирование и отладка
 
 ```bash
-# Все сервисы
+# Просмотр логов всех сервисов в реальном времени
 docker compose logs -f
 
-# Конкретный сервис
-docker compose logs -f api-gateway
-docker compose logs -f signal-generator
+# Логи конкретного сервиса
+docker compose logs -f telegram-bot
+docker compose logs -f llm-filter
 docker compose logs -f order-executor
+docker compose logs -f signal-generator
 ```
 
-## Полезные команды
+---
+
+## Отладка отдельного сервиса без Docker
+
+Если нужно быстро вносить правки в код одного микросервиса с перезагрузкой:
+
+1. Запустите в Docker только инфраструктуру:
+   ```bash
+   docker compose up -d postgres redis rabbitmq
+   ```
+
+2. Экспортируйте переменные окружения:
+   ```bash
+   export DATABASE_URL=postgresql+psycopg2://trading:trading@localhost:5432/trading
+   export RABBITMQ_URL=amqp://trading:trading@localhost:5672/
+   export REDIS_URL=redis://localhost:6379/0
+   export DRY_RUN=true
+   ```
+
+3. Установите библиотеку `shared` в режиме разработки:
+   ```bash
+   cd shared
+   pip install -e .
+   cd ..
+   ```
+
+4. Запустите нужный сервис локально:
+   ```bash
+   # Например, API Gateway с автоматическим reload:
+   cd services/api-gateway
+   pip install -e .
+   alembic upgrade head
+   uvicorn api_gateway.main:app --reload --port 8000
+   ```
+
+---
+
+## Применение миграций базы данных вручную
 
 ```bash
-# Перезапустить сервис
-docker compose restart api-gateway
-
-# Пересобрать после изменения кода
-docker compose up -d --build
-
-# Полная очистка (включая данные БД)
-docker compose down -v
-
-# Остановить без удаления данных
-docker compose down
-```
-
-## Отладка сервиса без Docker
-
-Если нужно быстро отлаживать один сервис локально (python), а инфраструктуру держать в Docker:
-
-```bash
-# 1. Поднять только инфраструктуру
-docker compose up -d postgres redis rabbitmq
-
-# 2. Запустить сервис локально
-export DATABASE_URL=postgresql://trading:trading@localhost:5432/trading
-export RABBITMQ_URL=amqp://trading:trading@localhost:5672/
-export REDIS_URL=redis://localhost:6379/0
-
-cd shared && pip install -e . && cd ..
-
-cd services/api-gateway
-pip install -e .
-alembic upgrade head
-uvicorn api_gateway.main:app --reload
-```
-
-## Применение миграций вручную
-
-```bash
+# Через Docker Compose:
 docker compose run --rm migrate
+
+# Либо локально:
+cd shared
+alembic upgrade head
 ```
 
-## RabbitMQ UI
+---
 
-1. Открыть http://localhost:15672
-2. Логин/пароль: trading / trading
-3. Вкладка **Queues** - смотреть очереди и сообщения
-4. Вкладка **Exchanges** - exchange `trading` (topic)
+## Проверка торгового цикла в Telegram
 
-Очереди:
-- `signal.created` - новые сигналы → telegram-bot
-- `signal.approved` - аппрув → order-executor
-- `trigger.scan` - ручной скан → signal-generator
-- `trigger.resolve` - триггер резолюции → signal-tracker
-- `signals.resolved` - результаты → telegram-bot
-- `trade.executed` - исполнение → telegram-bot
-- `trade.closed` - закрытие позиции → telegram-bot
-- `position.close_request` - запрос закрытия → order-executor
-- `mode.changed` - смена режима → signal-generator
-- `morning.briefing` - утренний отчёт → telegram-bot
-
-## Тестирование через Telegram
-
-Бот регистрирует нативное меню команд (кнопка `Menu` у поля ввода).
-Полный цикл проверки:
-
-1. `/scan` — запустить сканирование рынка
-2. На карточке сигнала нажать `✅ Approve` → откроется позиция
-3. `/positions` — увидеть позиции (Entry, Order, PnL) + кнопка `🔒 Close`
-4. Нажать `🔒 Close` → позиция закрылась
-5. `/report` — сводка по сделкам
-
-## Ограничения локальной версии
-
-- `DRY_RUN=true` по умолчанию — реальные ордера не исполняются
-- В dry-run баланс берётся с Binance (сейчас `$0`), поэтому поле `Order`
-  (margin/size) в позициях будет нулевым — это нормально до пополнения
-- Без Binance ключей сигналы не генерируются
-- Telegram отключен без токена
+1. Запустите сканирование рынка: `/scan`.
+2. В Telegram придет карточка сетапа с бейджем грейда (A или B) и вердиктом LLM.
+3. Нажмите `✅ Approve` — откроется позиция (в режиме `DRY_RUN` виртуально, с записью в `executed_trades`).
+4. Нажмите `/positions` — бот отобразит активные позиции с динамическим PnL и кнопками частичного/полного закрытия.
+5. Нажмите `🔒 Close` — появится клавиатура выбора причины закрытия (`Фиксация прибыли`, `Сокращение риска` и др.), после чего действие запишется в таблицу аудита `trader_actions`.
+6. Проверьте графики аналитики: `/analytics` (3-панельный темный график).
+7. Настройте параметры бота: `/settings` (инлайн-кнопки переключения риска 1/2/3% и фильтров).

@@ -43,7 +43,17 @@ async def handle_raw_signal(
             logger.warning("Signal enrichment failed", signal_id=signal_id, error=str(e))
 
     # 1. Analyze with Ollama
+    import time
+    t0 = time.time()
     analysis: LLMAnalysisResponse | None = await ollama_client.analyze_signal(body)
+    req_time = time.time() - t0
+    try:
+        from shared.metrics import LLM_REQUEST_DURATION_SECONDS, LLM_FALLBACK_COUNT
+        LLM_REQUEST_DURATION_SECONDS.observe(req_time)
+        if not analysis:
+            LLM_FALLBACK_COUNT.labels(reason="offline_or_timeout").inc()
+    except Exception:
+        pass
 
     llm_grade: str | None = None
     analysis_dict: dict[str, Any] | None = None

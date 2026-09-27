@@ -120,8 +120,16 @@ class MarketScanner:
             candidates.sort(key=lambda x: x[1], reverse=True)
             top_symbols = [c[0] for c in candidates]
 
-            # Merge with core watchlist so priority pairs are always scanned
-            watchlist = self.service_config.watchlist or ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+            # Merge with core watchlist and dynamic Redis watchlist (TASK-5.5)
+            watchlist = list(self.service_config.watchlist or ["BTCUSDT", "ETHUSDT", "SOLUSDT"])
+            try:
+                import redis
+                r = redis.from_url(self.config.redis_url, decode_responses=True)
+                custom_wl = list(r.smembers("trading:watchlist:set"))
+                if custom_wl:
+                    watchlist = list(dict.fromkeys(watchlist + custom_wl))
+            except Exception:
+                pass
             final_symbols = list(dict.fromkeys(watchlist + top_symbols))[:max_symbols]
 
             logger.info(
@@ -679,7 +687,21 @@ class MarketScanner:
                             trader_approval_prob=res.trader_approval_prob,
                         )
 
+                    # Prometheus metrics (TASK-5.6)
+                    try:
+                        from shared.metrics import CONFIDENCE_SCORE, SIGNALS_TOTAL
+                        CONFIDENCE_SCORE.observe(res.confidence)
+                        SIGNALS_TOTAL.labels(status="pending", symbol=res.symbol, direction=res.direction, grade="pending").inc()
+                    except Exception:
+                        pass
+
         duration = (datetime.now(timezone.utc) - start_time).total_seconds()
+        try:
+            from shared.metrics import SCAN_DURATION_SECONDS
+            SCAN_DURATION_SECONDS.observe(duration)
+        except Exception:
+            pass
+
         logger.info(
             "Market scan completed",
             duration_seconds=round(duration, 2),

@@ -36,6 +36,10 @@ async def main():
     # Initialize database
     init_db()
 
+    # Start Prometheus metrics server (TASK-5.6)
+    from shared.metrics import start_service_metrics
+    start_service_metrics(8014)
+
     # Start Telegram bot
     bot = TradingTelegramBot()
     await bot.start()

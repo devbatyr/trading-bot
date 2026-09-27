@@ -1,184 +1,107 @@
 # Signal Generator Service
 
-Сканирует рынок, генерирует торговые сигналы на основе теханализа. Управляет торговой сессией (ACTIVE / QUIET) и отправляет утренний брифинг.
+Сервис регулярного сканирования криптовалютного рынка, многофакторного технического анализа, распознавания свечных паттернов, машинного обучения предпочтений трейдера и автокалибровки параметров.
 
-## Запуск
+---
 
+## Запуск сервиса
+
+### Локальная разработка
 ```bash
-# Development
+cd services/signal-generator
 pip install -e .
 python -m signal_generator.main
-
-# Docker
-docker build -t trading/signal-generator:latest -f Dockerfile ../..
-docker run trading/signal-generator:latest
 ```
 
-## Архитектура
-
-```
-src/signal_generator/
-├── main.py           # Entry point, lifecycle, mode change listener
-├── config.py         # Service-specific config
-├── scheduler.py      # APScheduler jobs + mode transitions + morning briefing
-├── scanner.py        # Market scanning logic, BOS/CHOCH, OI, liquidations
-├── session.py        # TradingSessionManager: timezone-aware mode detection
-└── briefing.py       # MorningBriefingBuilder: overnight data aggregation
-```
-
-## Trading Session Modes
-
-### ACTIVE (09:00–18:00 UTC+5, Алматы)
-- Сканер работает каждые 15 минут
-- Сигналы сохраняются в БД и отправляются в Telegram с кнопками Approve/Reject
-- `expires_at` сигналов ограничен 18:00 (конец торгового дня)
-
-### QUIET (18:00–09:00 + вручную)
-- Сканер работает каждые 15 минут, НО:
-  - Не создаёт PENDING сигналов
-  - Не отправляет уведомления в Telegram
-  - Собирает данные (indicators, OI, liquidations, funding) в `MarketDataCache`
-- Данные используются для утреннего брифинга
-
-### Ручное управление
+### Docker
 ```bash
-# API
-POST /api/v1/mode {"mode": "quiet", "until": "2026-09-09T10:00:00Z"}
-POST /api/v1/mode {"mode": "active"}
-GET  /api/v1/mode
-
-# Telegram
-/mode quiet 8        # quiet на 8 часов
-/mode active         # вернуть активный режим
-/mode                # показать текущий режим
+docker build -t trading/signal-generator:latest -f services/signal-generator/Dockerfile .
+docker run --env-file .env trading/signal-generator:latest
 ```
 
-## Scheduler Jobs
+---
 
-### 1. Market Scan (`scan_job`)
-- **Interval:** `SCAN_INTERVAL_MINUTES` (default: 15)
-- **Behavior:**
-  - ACTIVE: `scan_and_publish(quiet=False)` → сигналы в Telegram
-  - QUIET: `scan_and_publish(quiet=True)` → snapshot'ы в БД
+## Архитектура сервиса
 
-### 2. Resolution Trigger (`resolve_trigger`)
-- **Interval:** `RESOLVE_INTERVAL_MINUTES` (default: 30)
-- Публикует `TriggerResolveEvent` → signal-tracker
-
-### 3. Mode Transition (`mode_transition`)
-- **Trigger:** CronTrigger 9:00 и 18:00 по `Asia/Almaty`
-- При переходе quiet→active генерирует и публикует MorningBriefingEvent
-
-### 4. Manual Mode Listener (`mode.changed` queue)
-- Подписка на RabbitMQ очередь `mode.changed`
-- Обновляет TradingSessionManager при ручном переключении
-
-## Morning Briefing
-
-Отправляется автоматически в 9:00 по Алматы при переходе из QUIET в ACTIVE.
-
-**Содержание:**
-- 📈 BTC: цена открытия/закрытия ночной сессии, % изменения
-- 🔥 Top 3 Movers: самые активные пары по объёму и движению цены
-- ⚡ Funding Spikes: пары с экстремальным funding (>10% annualized)
-- 💥 Liquidations: суммарные ликвидации long/short
-- 📐 Market Structure: BOS/CHOCH для BTC
-- 🎯 Potential Setups: пары с выравненной структурой + RSI
-
-## Technical Analysis
-
-### Индикаторы
-```python
-indicators = {
-    "rsi": 14-period RSI,
-    "macd": MACD line,
-    "macd_signal": Signal line,
-    "ema_20": EMA 20,
-    "ema_50": EMA 50,
-    "ema_200": EMA 200,
-    "bb_upper": Bollinger Bands upper,
-    "bb_lower": Bollinger Bands lower,
-    "atr": Average True Range,
-}
+```
+services/signal-generator/src/signal_generator/
+├── main.py                # Точка входа, запуск шедулера и метрик (порт 8011)
+├── config.py              # Конфигурация сканера и таймфреймов
+├── scheduler.py           # APScheduler: запуск сканов, триггеров и переходов сессий
+├── session.py             # TradingSessionManager (ACTIVE / QUIET режимы)
+├── scanner.py             # Сканирование рынка, интеграция с динамическим списком пар
+├── scoring.py             # Мультифакторный скоринг качества сетапа (0–100)
+├── candlesticks.py        # Детекция свечных паттернов разворота и продолжения
+├── indicators/            # Модули технических индикаторов и структуры рынка (BOS/CHOCH)
+├── ml/
+│   └── preference_model.py # Модель предпочтений трейдера (LightGBM Classifier)
+└── calibration.py         # Воркер автокалибровки весов и порогов
 ```
 
-### Market Structure (BOS / CHOCH)
-- Используется `scipy.signal.argrelextrema` для поиска swing points
-- **BOS** (Break of Structure): цена пробивает предыдущий swing high/low в направлении тренда
-- **CHOCH** (Change of Character): цена пробивает предыдущий swing low/high против тренда (признак разворота)
-- Сигналы отфильтровываются: если направление противоположно BOS — сигнал не создаётся
+---
 
-### Open Interest + Liquidations
-- `get_open_interest(symbol)` — текущий OI
-- `get_liquidation_orders(symbol, start_time, end_time)` — агрегация за 4 часа
-- Бонус к confidence при heavy liquidation cascade в противоположном направлении (mean-reversion)
+## Логика сканирования рынка
 
-### BTC Correlation
-- Рассчитывается корреляция 15-минутных returns актива с BTC за последние 24 часа (96 свечей)
-- **high** (>0.7), **medium** (0.3–0.7), **low** (<0.3)
-- При высокой корреляции — штраф к confidence если BTC тренд против сигнала
+### 1. Динамический выбор инструментов (Dynamic Tickers)
+Сканер не привязан к жесткому списку монет:
+- Периодически опрашивает Binance Futures API и выбирает **Топ-30 монет по 24h объему торгов** к USDT.
+- Объединяет их с пользовательским приоритетным списком из Redis (`trading:watchlist:set`), настраиваемым через Telegram `/watchlist`.
 
-### Scoring (0–100)
-```
-Base: 50
-+ RSI < 30 (oversold): +20
-+ MACD bullish: +20
-+ EMA alignment: +20
-+ Price < BB lower: +15
-+ High volume: +10
-+ Market structure aligned (BOS): +10
-+ Liquidation washout (mean-reversion): +15
-+ OI + Funding combo favorable: +10
-- RSI > 70: -20
-- Higher TF conflict: -25
-- Funding extreme (дорого держать): -20
-- BTC correlation penalty (high + conflict): -10
-```
+### 2. Распознавание свечных паттернов (`candlesticks.py`)
+Сервис анализирует последние бары на предмет классических Price Action моделей:
+- **Разворотные паттерны:** Hammer, Inverted Hammer, Bullish / Bearish Engulfing, Morning Star, Evening Star, Pin Bar (тень $> 2\times$ тела).
+- **Трендовые паттерны:** Three White Soldiers (три белых солдата) / Three Black Crows (три черные вороны).
+- Паттерн подтверждается при совпадении с ключевыми уровнями поддержки/сопротивления или зонами Order Block и дает бонус `+5..+10` к скорингу.
 
-## Signal Expiry
-```
-expires_at = min(created_at + 4h, 18:00 Almaty)
-```
-- Сигнал в 10:00 → истекает в 14:00
-- Сигнал в 16:30 → истекает в 18:00 (не 20:30!)
-- Сигналы после 18:00 не создаются (quiet mode)
+### 3. Confluence Scoring (0–100)
+Каждый сетап оценивается по многофакторной шкале:
+- Базовый уровень: 50
+- RSI в зоне перепроданности/перекупленности: $+15..+20$
+- Бычий/медвежий кросс MACD: $+15$
+- Выстраивание трендовых EMA (20/50/200): $+20$
+- Выход цены за границы полос Боллинджера (Mean-Reversion): $+15$
+- Превышение среднего объема (Volume Ratio $> 1.5$): $+10$
+- Совпадение со структурой рынка (BOS/CHOCH): $+10$
+- Подтверждающий свечной паттерн: $+10$
+- Directional BTC Correlation: штраф при конфликте направления с общим трендом Bitcoin.
 
-## RabbitMQ Events
+Порог отбора сетапов для отправки в пайплайн: `confidence_score >= 70.0%` (настраивается в Redis и `/settings`).
 
-**Published:**
-- `signal.created` → telegram-bot, api-gateway (via DB)
-- `trigger.resolve` → signal-tracker
-- `morning.briefing` → telegram-bot
+---
 
-**Consumed:**
-- `trigger.scan` — ручной запуск скана
-- `mode.changed` — ручное переключение режима
+## Адаптивное обучение и самокалибровка
 
-## Configuration
+### 1. Модель предпочтений трейдера (`preference_model.py`)
+- Бинарный классификатор на основе **LightGBM**, обучающийся на накопленной базе действий в таблице `trader_actions`.
+- **Target:** `1` (одобрено) / `0` (отклонено).
+- **Фичи:** скор, R:R, индикаторы, тренд BTC, час дня, день недели, время реакции пользователя.
+- Рассчитывает вероятность одобрения: $p_{\text{trader\_approval}}$. Используется для приоритизации сетапов в Telegram.
 
-```python
-SCAN_INTERVAL_MINUTES = 15          # Частота скана
-RESOLVE_INTERVAL_MINUTES = 30       # Частота триггера резолюции
-SIGNAL_TRACKING_WINDOW_HOURS = 4    # Жизнь сигнала (но capped до 18:00)
-MIN_CONFIDENCE = 60.0               # Минимальный confidence
-PRIMARY_TIMEFRAME = "15m"           # Основной таймфрейм
-HIGHER_TIMEFRAMES = ["1h", "4h"]    # Подтверждение тренда
+### 2. Автокалибровка весов и порогов (`calibration.py`)
+- Регулярный периодический воркер анализирует полезность индикаторов на основе завершенных сделок и матрицы исходов.
+- Динамически адаптирует веса в `scoring.py` и порог `min_confidence`:
+  - Если винрейт стратегии $> 60\%$, порог плавно снижается для увеличения объема сделок.
+  - Если винрейт падает, порог строго повышается.
+- **Защитный барьер:** изменение любого веса или порога не может превышать $\pm 15\%$ за одну итерацию калибровки.
 
-# Trading session
-TRADING_SESSION_START = "09:00"     # UTC+5 (Almaty)
-TRADING_SESSION_END = "18:00"       # UTC+5 (Almaty)
-TRADING_TIMEZONE = "Asia/Almaty"
+---
 
-# Scoring bonuses
-MARKET_STRUCTURE_BONUS = 10.0
-LIQUIDATION_WASHOUT_BONUS = 15.0
-OI_FUNDING_COMBO_BONUS = 10.0
-BTC_CORRELATION_PENALTY = 10.0
-```
+## Мониторинг и метрики (Prometheus)
 
-## Dependencies
+Сервис открывает HTTP порт **`8011`**:
+- `trading_signals_total` — общее число сгенерированных сигналов по направлениям и символам.
+- `trading_scan_duration_seconds` — гистограмма времени полного сканирования рынка.
+- `trading_confidence_score_bucket` — распределение скоров сетапов.
 
-- APScheduler (async scheduler)
-- pandas, pandas-ta (technical analysis)
-- scipy (argrelextrema для swing points)
-- trading-shared
+---
+
+## События RabbitMQ
+
+**Публикуемые:**
+- `signal.raw` — сырой сигнал технического анализа, направляемый в сервис `llm-filter`.
+- `trigger.resolve` — периодический триггер для `signal-tracker` на проверку исходов.
+- `morning.briefing` — утренний отчет по ночной активности рынка.
+
+**Потребляемые:**
+- `trigger.scan` — принудительный запуск скана из API или Telegram.
+- `mode.changed` — событие переключения режима ACTIVE/QUIET.

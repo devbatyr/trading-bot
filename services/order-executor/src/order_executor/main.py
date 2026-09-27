@@ -52,6 +52,39 @@ async def main():
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
 
+    # Start Smart Position Management background worker (TASK-5.1)
+    from order_executor.position_manager import SmartPositionManager
+    pos_mgr = SmartPositionManager()
+
+    # Start metrics server (TASK-5.6)
+    from shared.metrics import start_service_metrics, ACTIVE_POSITIONS
+    start_service_metrics(8012)
+
+    async def position_manager_loop():
+        logger.info("Smart Position Manager background worker started (10s interval)")
+        while not shutdown_event.is_set():
+            try:
+                events = pos_mgr.manage_positions(mq_client)
+                if events:
+                    logger.info("Smart position manager executed actions", count=len(events), events=events)
+
+                # Update Active Positions gauge
+                try:
+                    with get_db() as db:
+                        count = db.query(ExecutedTrade).filter(ExecutedTrade.status == TradeStatus.OPEN.value).count()
+                        ACTIVE_POSITIONS.set(count)
+                except Exception:
+                    pass
+            except Exception as e:
+                logger.error("Error in position manager worker loop", error=str(e))
+
+            try:
+                await asyncio.wait_for(shutdown_event.wait(), timeout=10.0)
+            except asyncio.TimeoutError:
+                pass
+
+    pos_task = asyncio.create_task(position_manager_loop())
+
     try:
         logger.info("Service started, waiting for orders")
         await shutdown_event.wait()
@@ -61,6 +94,7 @@ async def main():
         raise
 
     finally:
+        pos_task.cancel()
         logger.info("Shutting down...")
         await mq_client.close()
         logger.info("Service stopped")

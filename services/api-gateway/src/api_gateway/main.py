@@ -52,6 +52,14 @@ def create_app() -> FastAPI:
     app.include_router(mode.router, prefix="/api/v1/mode", tags=["mode"])
     app.include_router(learning.router, prefix="/api/v1/learning", tags=["learning"])
 
+    # Prometheus metrics endpoint
+    from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+    from fastapi.responses import Response
+
+    @app.get("/metrics")
+    def metrics_endpoint():
+        return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
     return app
 
 

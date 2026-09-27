@@ -1,101 +1,131 @@
 # Order Executor Service
 
-Исполняет торговые ордера на Binance Futures.
+Сервис исполнения торговых ордеров на Binance Futures, умного динамического управления позициями и портфельного риск-менеджмента.
 
-## Запуск
+---
 
+## Запуск сервиса
+
+### Локальная разработка
 ```bash
-# Development
+cd services/order-executor
 pip install -e .
 python -m order_executor.main
-
-# Docker
-docker build -t trading/order-executor:latest -f Dockerfile ../..
-docker run trading/order-executor:latest
 ```
 
-## Архитектура
-
-```
-src/order_executor/
-├── main.py           # Entry point
-├── executor.py       # Order execution logic
-└── consumer.py       # RabbitMQ consumer
+### Docker
+```bash
+docker build -t trading/order-executor:latest -f services/order-executor/Dockerfile .
+docker run --env-file .env trading/order-executor:latest
 ```
 
-## Flow
+---
 
-### 1. Signal Approved Event
+## Архитектура сервиса
+
 ```
-signal.approved (MQ)
-    ↓
-Получить сигнал из БД
-    ↓
-Рассчитать размер позиции
-    ↓
-Установить leverage
-    ↓
-Entry order (MARKET)
-    ↓
-Stop Loss order (STOP_MARKET)
-    ↓
-Take Profit order (TAKE_PROFIT_MARKET)
-    ↓
-Создать ExecutedTrade в БД
-    ↓
-trade.executed (MQ)
+services/order-executor/src/order_executor/
+├── main.py                # Точка входа, запуск consumer и metrics-сервера (порт 8012)
+├── config.py              # Конфигурация риск-параметров и биржи
+├── consumer.py            # Обработчик событий RabbitMQ (signal.approved, position.close_request)
+├── executor.py            # Исполнение ордеров на бирже (Binance Futures REST)
+├── position_manager.py    # Smart Position Management (TP1, Breakeven, TP2, Trailing Stop, Time Exit)
+└── risk_manager.py        # Portfolio Risk Manager (лимиты, корреляция, Drawdown, динамический размер)
 ```
 
-### 2. Position Sizing
+---
 
-```python
-risk_amount = account_balance * risk_per_trade  # default: 2%
-risk_per_unit = abs(entry - stop_loss)
-position_size = risk_amount / risk_per_unit
+## Логика работы
+
+### 1. Обработка подтвержденного сигнала (`signal.approved`)
+```
+signal.approved (RabbitMQ)
+       ↓
+Загрузка сигнала из базы данных
+       ↓
+Portfolio Risk Manager: проверка лимитов и корреляций
+       ↓ (если проверки пройдены)
+Расчет размера позиции (динамический риск из Redis)
+       ↓
+Выставление Entry ордера (MARKET)
+       ↓
+Выставление защитного Stop Loss ордера
+       ↓
+Создание записи ExecutedTrade в PostgreSQL
+       ↓
+Публикация события trade.executed в RabbitMQ
+       ↓
+Передача позиции в Smart Position Manager
 ```
 
-Пример:
-- Баланс: $10,000
-- Риск: 2% = $200
-- Entry: $50,000
-- SL: $49,000 (риск $1,000 на 1 BTC)
-- Размер позиции: $200 / $1,000 = 0.2 BTC
+---
 
-### 3. Order Types
+## Smart Position Management (`position_manager.py`)
 
-| Order | Type | Purpose |
-|-------|------|---------|
-| Entry | MARKET | Быстрый вход по рынку |
-| SL | STOP_MARKET | Закрытие при достижении стопа |
-| TP | TAKE_PROFIT_MARKET | Закрытие при достижении тейка |
+Сервис в фоновом цикле отслеживает состояние открытых позиций:
 
-## RabbitMQ Events
+### 1. Частичная фиксация прибыли (Partial Take Profit)
+- **TP1 (50% объема):** закрывается при достижении коэффициента Risk/Reward `1:1`.
+- **Безубыток (Breakeven):** сразу после срабатывания TP1 защитный Stop Loss автоматически переносится на уровень цены входа. Позиция становится полностью безрисковой.
+- **TP2 (30% объема):** закрывается при достижении Risk/Reward `1:2`.
+- **Runner (20% объема):** удерживается для взятия длинного трендового движения под управлением трейлинг-стопа.
 
-**Published:**
-- `trade.executed` → telegram-bot
-- `trade.closed` → (logging)
+### 2. Динамический Trailing Stop
+- Активируется после прохождения 50% дистанции до исходного Take Profit или после взятия TP1.
+- Трейлинг рассчитывается на чистом Python без тяжелых зависимостей:
+  $$\text{Trailing Distance} = 1.0 \times \text{ATR}(14)$$
+- Стоп непрерывно подтягивается вслед за экстремумом цены и никогда не отдаляется назад.
 
-**Consumed:**
-- `signal.approved` от API Gateway
-- `position.close_request` (optional)
+### 3. Выход по времени (Time-Based Exit)
+- Закрытие позиции при застое: если в течение 2 часов колебания цены актива составляют менее 0.3%.
+- Подтягивание стопов при завершении дневной торговой сессии (18:00 Almaty).
 
-## DRY_RUN Mode
+---
 
-При `DRY_RUN=true` ордера не исполняются, только логируются:
-```
-DRY RUN: Market order
-  Symbol: BTCUSDT
-  Side: BUY
-  Quantity: 0.2
-```
+## Портфельный риск-менеджер (`risk_manager.py`)
 
-## Error Handling
+Перед выставлением любого ордера проверяются строгие барьеры безопасности:
 
-- Binance API errors → логирование, повтор при необходимости
-- Недостаточно margin → уведомление в логи
-- Leverage limit → fallback к max доступному
+1. **Лимит открытых позиций:** одновременно может быть открыто не более 5 позиций.
+2. **Лимит экспозиции на актив:** не более 20% от депозита на одну монету.
+3. **Фильтр корреляции:** не более 2 однонаправленных позиций по активам с высокой взаимной корреляцией (например, одновременный Long по ETH, SOL, AVAX блокируется).
+4. **Контроль дневной просадки (Daily Drawdown):**
+   - При дневном убытке `-3%`: платформа автоматически переключается в режим `QUIET` (только наблюдение, новые ордера отклоняются).
+   - При дневном убытке `-5%`: срабатывает **Emergency Kill Switch** (полная аварийная блокировка до ручного сброса администратором).
+5. **Защита от серий убытков (Streak Protection):**
+   - При серии из 3 последовательных убыточных сделок рабочий объем следующих ордеров автоматически сокращается на 50%.
+6. **Динамический риск:**
+   - Настройка риска (1%, 2%, 3%) считывается напрямую из Redis (`trading:settings:risk_pct`), куда она попадает при клике на кнопки в Telegram `/settings`.
 
-## Dependencies
+---
 
-- python-binance
-- trading-shared
+## Режим симуляции (DRY_RUN)
+
+При `DRY_RUN=true` (по умолчанию для безопасности):
+- Ордера не отправляются на реальную биржу, а эмулируются внутри сервиса.
+- В логах фиксируется детализация виртуального исполнения:
+  ```
+  [DRY_RUN] Market order: BTCUSDT | Side: BUY | Quantity: 0.05 | Entry: $65,420
+  ```
+- Для реальной торговли флаг переключается в `values-local.yaml` (K8s) или `.env`.
+
+---
+
+## Мониторинг и метрики (Prometheus)
+
+Сервис поднимает внутренний HTTP-сервер на порту **`8012`** и отдает метрики:
+- `trading_active_positions` — количество текущих активных позиций.
+- `trading_pnl_usd_total` — накопленный реализованный PnL.
+- `trading_risk_utilization_ratio` — процент задействованного депозита.
+
+---
+
+## События RabbitMQ
+
+**Публикуемые:**
+- `trade.executed` — успешное открытие позиции (потребляется `telegram-bot`).
+- `trade.closed` — закрытие позиции (полное, частичное или по стопу).
+
+**Потребляемые:**
+- `signal.approved` — входящий приказ на открытие сделки.
+- `position.close_request` — запрос на закрытие позиции из API или Telegram.

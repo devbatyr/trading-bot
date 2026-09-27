@@ -1,176 +1,130 @@
 # Telegram Bot Service
 
-Telegram-интерфейс для уведомлений и управления торговой платформой.
+Интерактивный интерфейс управления торговой платформой (Dashboard v2), визуализации аналитики, получения сигналов и фиксации торговых решений трейдера.
 
-## Запуск
+---
 
+## Запуск сервиса
+
+### Локальная разработка
 ```bash
-# Development
+cd services/telegram-bot
 pip install -e .
 python -m telegram_bot.main
-
-# Docker
-docker build -t trading/telegram-bot:latest -f Dockerfile ../..
-docker run trading/telegram-bot:latest
 ```
 
-## Архитектура
-
-```
-src/telegram_bot/
-├── main.py           # Entry point, RabbitMQ subscriptions
-├── bot.py            # Bot implementation (commands + notifications)
-└── consumer.py       # RabbitMQ consumer handlers
+### Docker
+```bash
+docker build -t trading/telegram-bot:latest -f services/telegram-bot/Dockerfile .
+docker run --env-file .env trading/telegram-bot:latest
 ```
 
-## Команды
+---
 
-Регистрируются при старте через `set_my_commands()` — нативное Telegram-меню
-(кнопка `Menu` у поля ввода + выпадающий список при вводе `/`).
+## Архитектура сервиса
+
+```
+services/telegram-bot/src/telegram_bot/
+├── main.py                # Точка входа, запуск бота и metrics-сервера (порт 8014)
+├── config.py              # Токен, Chat ID, URL API Gateway
+├── bot.py                 # Логика команд Telegram, нативное меню, обработчики callback
+├── consumer.py            # Обработчик событий RabbitMQ (signal.created, trade.*, etc.)
+├── briefing.py            # MorningBriefingManager: сбор 24h данных, тепловая карта, макро-план
+└── charts.py              # Рендеринг графиков через Headless Matplotlib (Heatmap, Equity, Analytics)
+```
+
+---
+
+## Команды Telegram (Dashboard v2)
+
+Команды регистрируются в нативном Telegram-меню через `set_my_commands()`:
 
 | Команда | Описание |
 |---------|----------|
-| `/start` | Справка и список команд |
-| `/status` | 💰 Баланс аккаунта + текущий режим (ACTIVE/QUIET) |
-| `/mode` | 🔧 Показать текущий режим |
-| `/mode quiet [hours]` | Переключить в тихий режим (опционально на N часов) |
-| `/mode active` | Вернуть активный режим |
-| `/scan` | 🔍 Запустить сканирование рынка сейчас |
-| `/signals` | 📡 Ожидающие сигналы (список) |
-| `/pending` | ✅/❌ Сигналы с кнопками Approve/Reject |
-| `/positions` | 📈 Все открытые позиции (одно сообщение + кнопки закрытия) |
-| `/close <id>` | 🔒 Закрыть позицию по ID |
-| `/report` | 📊 Общая сводка и статистика |
-| `/approved` | 🟢 Исполненные сделки |
-| `/rejected` | 🔴 Отклонённые сигналы |
-| `/missed` | 💔 Упущенная прибыль |
+| `/start` | Приветствие и справка по платформе |
+| `/status` | Баланс аккаунта, текущий режим (ACTIVE/QUIET), текущий риск |
+| `/mode [active\|quiet] [hours]` | Просмотр или переключение торгового режима |
+| `/scan` | Принудительный запуск сканирования рынка |
+| `/signals` | Список ожидающих сигналов |
+| `/pending` | Карточки сигналов с инлайн-кнопками Approve / Reject |
+| `/positions` | Открытые позиции в едином сообщении с кнопками закрытия |
+| `/close <id>` | Закрытие позиции по ID |
+| `/report` | Сводка по результатам торгов |
+| `/approved` | История одобренных сделок |
+| `/rejected` | Список отклоненных сигналов |
+| `/missed` | Анализ упущенной выгоды |
+| `/analytics` | Рендеринг 3-панельного темного графика доходности |
+| `/journal` | Таймлайн торговых действий трейдера за текущую сессию |
+| `/watchlist` | Управление приоритетным списком монет (`add SYMBOL` / `remove SYMBOL`) |
+| `/alert <SYM> <PRICE>` | Установка ценового алерта с фоновым мониторингом каждые 25 сек |
+| `/settings` | Интерактивное меню настроек (риск, фильтр LLM, мин. грейд, порог) |
+| `/explain <id>` | Запрос детального разбора причин сигнала и заключения LLM |
+| `/briefing` | Внеочередная генерация утреннего брифинга с тепловой картой рынка |
+| `/backtest [SYM] [days]` | Запуск симуляции стратегии с отправкой графика эквити |
 
-## Как выглядит `/positions`
+---
 
+## Интерактивные функции и сбор обратной связи
+
+### 1. Карточки сигналов с A/B/C грейдами
+Сообщение содержит бейдж грейда, направление, R:R, теги, риски и вердикт LLM:
 ```
-📈 Open Positions (5)
+🚨 Grade A Signal #42 🟢
+Symbol: ETHUSDT | LONG
+Confidence: 82.5% | R:R = 1:2.0
 
-#    Symbol     Dir   Entry           PnL%
----------------------------------------------
-9    LINKUSDT   L     $12.91      🟢+5.2%
-10   BTCUSDT    S     $78686.00   🔴-0.5%
-11   ETHUSDT    S     $2498.78    🟢+0.1%
-12   XRPUSDT    S     $1.42       🔴-1.6%
-13   DOGEUSDT   S     $0.09       🔴-0.6%
+Entry: $2,640.00 | SL: $2,590.00 | TP: $2,740.00
+LLM: APPROVE (Сильный сетап, поддержка EMA 200, приток объема)
+Риски: Возможная волатильность на открытии сессии США
 
-🔒 Нажми кнопку с ID позиции для закрытия:
-[🔒 #9] [🔒 #10] [🔒 #11]
-[🔒 #12] [🔒 #13]
-```
-
-Все позиции в **одном сообщении** (HTML-таблица). Кнопки закрытия расположены в ряды по 3 штуки.
-
-## Callbacks
-
-Inline кнопки:
-- `approve_{id}` → POST /api/v1/signals/{id}/approve
-- `reject_{id}` → POST /api/v1/signals/{id}/reject
-- `close_{id}` → POST /api/v1/positions/{id}/close
-
-## Уведомления
-
-### New Signal
-```
-🚨 New Signal #123
-
-🟢 BTCUSDT | LONG
-Confidence: 75.0%
-
-Entry: $50,000.00
-SL: $49,000.00
-TP: $52,000.00
-R:R = 1:2.0
-Higher TF: aligned_bullish
-Funding: 0.0082%
-
-[✅ Approve] [❌ Reject]
+[✅ Approve]  [❌ Reject]
 ```
 
-### Trade Executed
-```
-✅ Trade Executed
+### 2. Сбор причин отклонения (Reject Reasons)
+При нажатии **❌ Reject** карточка переключается на клавиатуру быстрого выбора причины:
+- `[📊 Слабый сетап]` `[↕️ Плохой R:R]`
+- `[🔄 Не то направление]` `[📰 Новости]`
+- `[💰 Уже в позиции]` `[🤷 Интуиция]` `[✍️ Другое]`
 
-Symbol: BTCUSDT
-Direction: LONG
-Entry: $50,000.00
-Size: 0.200000
-Leverage: 3x
-```
+При клике выбор фиксируется в таблице `trader_actions` с расчетом времени реакции (`reaction_time_seconds`) и снимком рынка (`market_snapshot`).
 
-### Signals Resolved
-```
-📊 Signals Resolved
+### 3. Интерактивные настройки (`/settings`)
+Инлайн-клавиатура с визуальными чекмарками `✅`:
+- **Риск на сделку:** `[ 1% ]` `[ 2% ✅ ]` `[ 3% ]`
+- **LLM Фильтр:** `[ 🤖 LLM Filter: ON ✅ ]`
+- **Мин. грейд:** `[ 🟢 A Only ]` `[ 🟡 A+B ✅ ]`
+- **Мин. уверенность:** `[ 75% ]` `[ 77.8% ✅ ]` `[ 80% ]`
 
-Total: 10
-✅ TP Hit: 3
-❌ SL Hit: 4
-⚪ Neutral: 3
-```
+Изменения сразу сохраняются в Redis и применяются сканером и риск-менеджером без перезапуска сервисов.
 
-### Morning Briefing
-```
-☀️ Morning Briefing
+---
 
-📈 BTC: $78,590.90 → $78,590.90 (+0.00%)
+## Визуализация данных (Headless Matplotlib)
 
-🔥 Top Movers:
-  🟢 ETHUSDT: +1.23%
-  🔴 XRPUSDT: -0.85%
+1. **`/analytics`:**
+   - 30-дневная кривая эквити (Equity curve).
+   - Распределение реализованной прибыли (PnL) по торговым парам.
+   - Круговая диаграмма (Donut) соотношения побед и убытков.
+2. **`/briefing`:**
+   - Сетка 5×6 тепловой карты рынка (30 ключевых криптовалют) с цветовой шкалой от темно-красного (-5%) до ярко-зеленого (+5%).
+3. **`/backtest`:**
+   - График баланса симуляции с отображением зон максимальной просадки.
 
-⚡ Funding Spikes:
-  SOLUSDT: 15.2% annualized
+---
 
-💥 Liquidations:
-  🔴 Longs: $125,000
-  🟢 Shorts: $45,000
+## Мониторинг и метрики (Prometheus)
 
-📐 Market Structure:
-  • BTC: bullish structure (BOS)
+Сервис открывает HTTP порт **`8014`**:
+- `trading_telegram_commands_total` — счетчик выполненных команд по типам.
+- `trading_telegram_notifications_total` — количество отправленных алертов.
 
-🎯 Potential Setups:
-  🟢 LINKUSDT LONG: bullish structure + RSI 42.0
+---
 
-Good luck today! 🍀
-```
+## События RabbitMQ
 
-## RabbitMQ Events
-
-**Published:** None
-
-**Consumed:**
-- `signal.created` → уведомление о новом сигнале
-- `trade.executed` → уведомление об исполнении
-- `trade.closed` → уведомление о закрытии
-- `signals.resolved` → сводка резолюций
-- `morning.briefing` → утренний отчёт
-
-## HTTP to API Gateway
-
-Бот делает HTTP запросы к API Gateway:
-```python
-# Пример: approve через кнопку
-async with httpx.AsyncClient() as client:
-    response = await client.post(
-        f"{API_BASE}/api/v1/signals/{id}/approve"
-    )
-```
-
-## Configuration
-
-```python
-TELEGRAM_ENABLED = true
-TELEGRAM_BOT_TOKEN = "xxx"
-TELEGRAM_CHAT_ID = "xxx"
-API_BASE_URL = "http://api-gateway:8000"
-```
-
-## Dependencies
-
-- python-telegram-bot >= 20.0
-- httpx (HTTP client)
-- trading-shared
+**Потребляемые:**
+- `signal.created` — карточка нового сигнала.
+- `trade.executed` — подтверждение входа в сделку.
+- `trade.closed` — отчет о закрытии позиции.
+- `signals.resolved` — результаты истекших сигналов.
+- `morning.briefing` — утренний отчет.

@@ -211,27 +211,44 @@ async def get_missed_signals(
     ]
 
 
-@router.post("/backtest", response_model=BacktestResponse)
+@router.post("/backtest")
 async def run_backtest(request: BacktestRequest):
-    """Run backtest on historical data.
-
-    Note: Actual backtest is performed by signal-generator service.
-    This endpoint returns placeholder - full implementation requires
-    integration with backtest logic.
-    """
-    logger.info("Backtest requested", symbol=request.symbol, days=request.days)
-
-    # Placeholder - real implementation would trigger backtest job
-    return BacktestResponse(
-        symbol=request.symbol,
-        days=request.days,
-        total_signals=0,
-        tp_hits=0,
-        sl_hits=0,
-        neutrals=0,
-        win_rate=0,
-        profit_factor=0,
-    )
+    """Run full strategy backtest on historical Binance Futures candles (TASK-5.3)."""
+    logger.info("Executing strategy backtest", symbol=request.symbol, days=request.days, timeframe=request.timeframe)
+    try:
+        from api_gateway.backtest.engine import BacktestEngine
+        engine = BacktestEngine()
+        result = engine.run(
+            symbol=request.symbol,
+            days=request.days,
+            timeframe=request.timeframe,
+        )
+        return {
+            "symbol": result.symbol,
+            "days": result.days,
+            "initial_balance": result.initial_balance,
+            "final_balance": result.final_balance,
+            "total_net_pnl_usd": result.total_net_pnl_usd,
+            "total_return_pct": result.total_return_pct,
+            "total_trades": result.total_trades,
+            "winning_trades": result.winning_trades,
+            "losing_trades": result.losing_trades,
+            "win_rate_pct": result.win_rate_pct,
+            "profit_factor": result.profit_factor,
+            "max_drawdown_pct": result.max_drawdown_pct,
+            "sharpe_ratio": result.sharpe_ratio,
+            "total_fees_paid": result.total_fees_paid,
+            "equity_curve": result.equity_curve,
+            "trades": result.trades,
+        }
+    except Exception as e:
+        logger.error("Backtest execution failed", error=str(e))
+        return {
+            "error": str(e),
+            "symbol": request.symbol,
+            "days": request.days,
+            "total_trades": 0,
+        }
 
 
 @router.get("/performance/daily")

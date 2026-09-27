@@ -32,8 +32,17 @@ class OrderExecutor:
                 balance = self.exchange.get_account_balance("USDT")
                 account_balance = balance["available_balance"]
 
-            # Risk amount in USDT
-            risk_amount = account_balance * self.config.risk_per_trade
+            # Risk amount in USDT (dynamic from Redis /settings or config)
+            risk_pct = self.config.risk_per_trade
+            try:
+                import redis
+                r = redis.from_url(self.config.redis_url, decode_responses=True)
+                val = r.get("trading:settings:risk_pct")
+                if val:
+                    risk_pct = float(val) / 100.0
+            except Exception:
+                pass
+            risk_amount = account_balance * risk_pct
 
             # Risk per unit
             risk_per_unit = abs(entry_price - stop_loss)
@@ -86,18 +95,43 @@ class OrderExecutor:
                     )
                     return None
 
+                # Portfolio Risk Manager validation (TASK-5.2)
+                balance_info = self.exchange.get_account_balance("USDT")
+                account_balance = float(balance_info.get("available_balance", 1000.0))
+
+                # Calculate base position size
+                raw_position_size = self.calculate_position_size(
+                    symbol=signal.symbol,
+                    entry_price=signal.entry_price,
+                    stop_loss=signal.stop_loss,
+                    account_balance=account_balance,
+                )
+                proposed_notional = raw_position_size * signal.entry_price
+
+                from order_executor.risk_manager import PortfolioRiskManager
+                risk_mgr = PortfolioRiskManager()
+                is_valid, rejection_reason, size_multiplier = risk_mgr.validate_order(
+                    signal=signal,
+                    account_balance=account_balance,
+                    proposed_notional=proposed_notional,
+                )
+
+                if not is_valid:
+                    logger.warning(
+                        "Order rejected by PortfolioRiskManager",
+                        signal_id=signal_id,
+                        symbol=signal.symbol,
+                        reason=rejection_reason,
+                    )
+                    return None
+
+                position_size = round(raw_position_size * size_multiplier, 4)
+
                 # Set leverage
                 try:
                     self.exchange.set_leverage(signal.symbol, signal.leverage or self.config.leverage)
                 except Exception as e:
                     logger.warning("Failed to set leverage", error=str(e))
-
-                # Calculate position size
-                position_size = self.calculate_position_size(
-                    symbol=signal.symbol,
-                    entry_price=signal.entry_price,
-                    stop_loss=signal.stop_loss,
-                )
 
                 # Determine side
                 side = "BUY" if signal.direction == "long" else "SELL"
@@ -173,6 +207,10 @@ class OrderExecutor:
                     take_profit_price=signal.take_profit,
                     leverage=signal.leverage or self.config.leverage,
                     margin_used=margin_used,
+                    remaining_quantity=executed_qty,
+                    partial_pnl=0.0,
+                    highest_price=avg_price,
+                    lowest_price=avg_price,
                 )
 
                 db.add(trade)

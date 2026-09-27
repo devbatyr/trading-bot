@@ -104,6 +104,13 @@ class RabbitMQClient:
                 except Exception as e:
                     logger.error("Error processing message", error=str(e), queue=queue_name)
 
+                try:
+                    from shared.metrics import RABBITMQ_QUEUE_MESSAGES
+                    if hasattr(queue, "declaration_result") and queue.declaration_result:
+                        RABBITMQ_QUEUE_MESSAGES.labels(queue_name=queue_name).set(queue.declaration_result.message_count)
+                except Exception:
+                    pass
+
         await queue.consume(on_message)
         logger.info("Subscribed to queue", queue=queue_name)
 

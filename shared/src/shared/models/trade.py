@@ -62,6 +62,17 @@ class ExecutedTrade(Base):
     take_profit_price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     take_profit_triggered: Mapped[bool] = mapped_column(Boolean, default=False)
 
+    # Smart Position Management (TASK-5.1)
+    tp1_hit: Mapped[bool] = mapped_column(Boolean, default=False)
+    tp2_hit: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_breakeven: Mapped[bool] = mapped_column(Boolean, default=False)
+    trailing_stop_active: Mapped[bool] = mapped_column(Boolean, default=False)
+    trailing_stop_price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    highest_price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    lowest_price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    remaining_quantity: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    partial_pnl: Mapped[float] = mapped_column(Float, default=0.0)
+
     # Position details
     leverage: Mapped[int] = mapped_column(Integer, default=1)
     margin_used: Mapped[Optional[float]] = mapped_column(Float, nullable=True)

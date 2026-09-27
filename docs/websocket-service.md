@@ -1,84 +1,75 @@
 # WebSocket Service
 
-Real-time цены через Binance WebSocket.
+Микросервис получения котировок Binance Futures в реальном времени через WebSocket поток и кэширования их в Redis.
 
-## Запуск
+---
 
+## Запуск сервиса
+
+### Локальная разработка
 ```bash
-# Development
+cd services/websocket-service
 pip install -e .
 uvicorn websocket_service.main:app --reload --port 8001
-
-# Docker
-docker build -t trading/websocket-service:latest -f Dockerfile ../..
-docker run -p 8001:8001 trading/websocket-service:latest
 ```
 
-## Архитектура
-
-```
-src/websocket_service/
-├── main.py           # FastAPI app
-└── client.py         # Binance WebSocket client
-```
-
-## Flow
-
-```
-Binance WebSocket → Price Update → Redis (TTL 60s)
-                          ↓
-                    HTTP API (GET /price/{symbol})
-```
-
-## Endpoints
-
-```
-GET /health              # Health + connection status
-GET /price/{symbol}      # Current price
-POST /subscribe          # Subscribe to symbol
-POST /unsubscribe        # Unsubscribe from symbol
-```
-
-## Redis Schema
-
-```
-Key: price:{SYMBOL}
-Value: {"price": 50000.0, "timestamp": 1234567890}
-TTL: 60 seconds
-```
-
-## WebSocket Connection
-
-- URL: `wss://fstream.binance.com/stream?streams=btcusdt@ticker,ethusdt@ticker,...`
-- Auto-reconnect с exponential backoff
-- Resubscribe при переподключении
-
-## Auto-Subscribe
-
-При старте автоматически подписывается на:
-- BTCUSDT
-- ETHUSDT
-- SOLUSDT
-
-## Добавление пары
-
+### Docker
 ```bash
-curl -X POST http://localhost:8001/subscribe \
-  -H "Content-Type: application/json" \
-  -d '{"symbol": "ADAUSDT"}'
+docker build -t trading/websocket-service:latest -f services/websocket-service/Dockerfile .
+docker run -p 8001:8001 --env-file .env trading/websocket-service:latest
 ```
 
-## Configuration
+---
 
-```python
-REDIS_URL = "redis://localhost:6379/0"
-RECONNECT_DELAY = 1           # initial (seconds)
-MAX_RECONNECT_DELAY = 60      # max (seconds)
+## Архитектура сервиса
+
+```
+services/websocket-service/src/websocket_service/
+├── main.py                # FastAPI приложение, REST-интерфейс проверки цен
+├── config.py              # Конфигурация Redis и WebSocket потока
+└── client.py              # Асинхронный клиент Binance Futures WebSocket (fstream)
 ```
 
-## Dependencies
+---
 
-- FastAPI + Uvicorn
-- websocket-client
-- redis-py
-- trading-shared
+## Поток данных (Flow)
+
+```
+Binance Futures WebSocket (fstream.binance.com)
+                     │
+         Live Ticker Data Update
+                     │
+       Запись в Redis (Ключ price:{SYMBOL}, TTL 60s)
+                     │
+           Внутренний REST API (Порт 8001)
+          GET /price/{symbol} ──► Быстрый ответ
+```
+
+---
+
+## REST Эндпоинты
+
+- `GET /health` — проверка статуса сервиса и подключения к WebSocket.
+- `GET /price/{symbol}` — получение текущей кэшированной цены символа.
+- `POST /subscribe` — динамическая подписка на тикер новой монеты:
+  ```json
+  {"symbol": "SOLUSDT"}
+  ```
+- `POST /unsubscribe` — отписка от тикера.
+
+---
+
+## Схема данных в Redis
+
+- **Ключ:** `price:{SYMBOL}` (например, `price:BTCUSDT`)
+- **Значение:** JSON строка `{"price": 64500.50, "timestamp": 1727450000}`
+- **TTL:** 60 секунд
+
+---
+
+## Особенности подключения
+
+- Потоковый URL: `wss://fstream.binance.com/stream?streams=btcusdt@ticker,ethusdt@ticker,...`
+- Автоматическое восстановление соединения (Auto-reconnect) с экспоненциальной задержкой.
+- Автоматическая повторная подписка на активные пары при переподключении.
+- При старте сервис автоматически подписывается на базовые высоколиквидные активы (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`).
