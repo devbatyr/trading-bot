@@ -1,0 +1,67 @@
+{{- if .Values.services.websocketService.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: websocket-service
+  labels:
+    app: websocket-service
+    {{- include "trading-platform.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.services.websocketService.replicas }}
+  selector:
+    matchLabels:
+      app: websocket-service
+  template:
+    metadata:
+      labels:
+        app: websocket-service
+    spec:
+      containers:
+        - name: websocket-service
+          image: "{{ .Values.image.repository }}/websocket-service:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: {{ .Values.services.websocketService.port }}
+              name: http
+          envFrom:
+            - configMapRef:
+                name: trading-config
+            - secretRef:
+                name: database-secret
+            - secretRef:
+                name: rabbitmq-secret
+            - secretRef:
+                name: redis-secret
+            - secretRef:
+                name: trading-secrets
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: {{ .Values.services.websocketService.port }}
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: {{ .Values.services.websocketService.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.services.websocketService.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: websocket-service
+  labels:
+    app: websocket-service
+    {{- include "trading-platform.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: websocket-service
+  ports:
+    - port: {{ .Values.services.websocketService.port }}
+      targetPort: {{ .Values.services.websocketService.port }}
+      name: http
+  type: ClusterIP
+{{- end }}

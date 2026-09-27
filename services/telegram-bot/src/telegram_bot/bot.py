@@ -1,15 +1,18 @@
 """Telegram bot implementation."""
 
 import asyncio
+import os
 from typing import Optional
-
+import redis
 import httpx
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Application,
+    ApplicationHandlerStop,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
+    TypeHandler,
 )
 
 from shared.config import get_config
@@ -26,12 +29,100 @@ class TradingTelegramBot:
     def __init__(self):
         self.config = get_config()
         self.token = self.config.telegram_bot_token
-        self.chat_id = self.config.telegram_chat_id
+        self.chat_id = self.config.telegram_chat_id or ""
         self.application: Optional[Application] = None
         self.api_base_url = self.config.api_base_url
 
+        # Whitelist configuration from environment
+        self.allowed_user_ids: set[int] = set()
+        allowed_env = os.getenv("TELEGRAM_ALLOWED_USER_IDS", "")
+        if allowed_env:
+            for uid in allowed_env.split(","):
+                uid = uid.strip()
+                if uid.isdigit():
+                    self.allowed_user_ids.add(int(uid))
+
+        self.allowed_usernames: set[str] = set()
+        allowed_unames = os.getenv("TELEGRAM_ALLOWED_USERNAMES", "")
+        if allowed_unames:
+            for uname in allowed_unames.split(","):
+                uname = uname.strip().lstrip("@").lower()
+                if uname:
+                    self.allowed_usernames.add(uname)
+
+        if not self.chat_id:
+            self._load_chat_id_from_redis()
+        else:
+            self._save_chat_id_to_redis(self.chat_id)
+
         if not self.token:
             logger.warning("Telegram bot token not configured")
+
+    def _is_authorized(self, update: Update) -> bool:
+        """Check if incoming update is from an authorized user."""
+        if not self.allowed_user_ids and not self.allowed_usernames:
+            return True
+
+        user = update.effective_user
+        if not user:
+            return False
+
+        if user.id in self.allowed_user_ids:
+            return True
+
+        if user.username and user.username.lower() in self.allowed_usernames:
+            self.allowed_user_ids.add(user.id)
+            return True
+
+        return False
+
+    async def _auth_filter(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Block any update from unauthorized users."""
+        if not self._is_authorized(update):
+            user = update.effective_user
+            uid = user.id if user else "unknown"
+            uname = user.username if user else "unknown"
+            logger.warning(
+                "Access denied for unauthorized user",
+                user_id=uid,
+                username=uname,
+            )
+            if update.callback_query:
+                await update.callback_query.answer("⛔ Доступ запрещён.", show_alert=True)
+            elif update.effective_message:
+                await update.effective_message.reply_text("⛔ Доступ запрещён.")
+            raise ApplicationHandlerStop
+
+    def _load_chat_id_from_redis(self):
+        try:
+            r = redis.from_url(self.config.redis_url, decode_responses=True)
+            saved = r.get("telegram:chat_id")
+            if saved:
+                self.chat_id = saved
+                logger.info("Loaded chat_id from Redis", chat_id=saved)
+        except Exception as e:
+            logger.warning("Failed to load chat_id from Redis", error=str(e))
+
+    def _save_chat_id_to_redis(self, chat_id: str):
+        try:
+            r = redis.from_url(self.config.redis_url, decode_responses=True)
+            r.set("telegram:chat_id", str(chat_id))
+            logger.info("Saved chat_id to Redis", chat_id=chat_id)
+        except Exception as e:
+            logger.warning("Failed to save chat_id to Redis", error=str(e))
+
+    def _ensure_chat_id(self, update: Update):
+        """Ensure chat_id is captured and persisted."""
+        if update and update.effective_chat:
+            cid = str(update.effective_chat.id)
+            if self.chat_id != cid:
+                self.chat_id = cid
+                logger.info("Auto-registered telegram chat_id", chat_id=self.chat_id)
+                self._save_chat_id_to_redis(cid)
+
+    async def _handle_any_update(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Auto-capture chat_id from any incoming update."""
+        self._ensure_chat_id(update)
 
     async def start(self):
         """Start the bot."""
@@ -40,6 +131,12 @@ class TradingTelegramBot:
             return
 
         self.application = Application.builder().token(self.token).build()
+
+        # 1. Enforce access control on ALL incoming updates (group -2)
+        self.application.add_handler(TypeHandler(Update, self._auth_filter), group=-2)
+
+        # 2. Capture chat_id on ANY update from authorized user (group -1)
+        self.application.add_handler(TypeHandler(Update, self._handle_any_update), group=-1)
 
         # Add handlers
         self.application.add_handler(CommandHandler("start", self.cmd_start))
@@ -97,22 +194,29 @@ class TradingTelegramBot:
 
     async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /start command."""
+        self._ensure_chat_id(update)
+
+        user_name = update.effective_user.first_name if update.effective_user and update.effective_user.first_name else "Trader"
+        username_str = f" (@{update.effective_user.username})" if update.effective_user and update.effective_user.username else ""
         await update.message.reply_text(
-            "🤖 Trading Bot\n\n"
-            "💰 /status — баланс аккаунта\n"
-            "🔍 /scan — запустить сканирование рынка\n"
+            f"👋 Привет, {user_name}{username_str}!\n\n"
+            "🤖 Trading Bot [Binance Futures]\n\n"
+            "💰 /status — баланс аккаунта и режим работы\n"
+            "🔍 /scan — запустить сканирование рынка (50 пар)\n"
             "📡 /signals — ожидающие сигналы (список)\n"
             "✅ /pending — сигналы с кнопками Approve/Reject\n"
             "📈 /positions — открытые позиции + кнопка закрытия\n"
             "📊 /report — общая сводка и статистика\n"
             "🟢 /approved — исполненные сделки\n"
             "🔴 /rejected — отклонённые сигналы\n"
-            "💔 /missed — упущенная прибыль\n\n"
+            "💔 /missed — упущенная прибыль\n"
+            "🔧 /mode — режим торговли (active/quiet)\n\n"
             "Новые сигналы приходят автоматически."
         )
 
     async def cmd_scan(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /scan command - trigger market scan."""
+        self._ensure_chat_id(update)
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.post(f"{self.api_base_url}/api/v1/signals/scan")
@@ -133,6 +237,7 @@ class TradingTelegramBot:
 
     async def cmd_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /status command."""
+        self._ensure_chat_id(update)
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.get(f"{self.api_base_url}/api/v1/account/status")
@@ -158,6 +263,7 @@ class TradingTelegramBot:
 
     async def cmd_signals(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /signals command."""
+        self._ensure_chat_id(update)
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.get(
@@ -186,6 +292,7 @@ class TradingTelegramBot:
 
     async def cmd_pending(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /pending command with approve/reject buttons."""
+        self._ensure_chat_id(update)
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.get(
@@ -231,6 +338,7 @@ class TradingTelegramBot:
 
     async def cmd_positions(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /positions command — all positions in one message + close buttons."""
+        self._ensure_chat_id(update)
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.get(
@@ -683,7 +791,11 @@ class TradingTelegramBot:
 
     async def notify_signal(self, signal_data: dict):
         """Send signal notification with LLM grading and analysis."""
+        if not self.chat_id:
+            self._load_chat_id_from_redis()
+
         if not self.application or not self.chat_id:
+            logger.warning("Cannot notify signal: no chat_id registered yet", signal_id=signal_data.get("signal_id"))
             return
 
         direction_emoji = "🟢" if signal_data["direction"] == "long" else "🔴"
@@ -769,7 +881,11 @@ class TradingTelegramBot:
 
     async def notify_trade_executed(self, trade_data: dict):
         """Notify about executed trade."""
+        if not self.chat_id:
+            self._load_chat_id_from_redis()
+
         if not self.application or not self.chat_id:
+            logger.warning("Cannot notify trade executed: no chat_id registered yet", trade_id=trade_data.get("trade_id"))
             return
 
         text = (

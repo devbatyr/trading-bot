@@ -65,3 +65,9 @@ dmypy.json
 # Trading data
 backtest_results/
 exports/
+
+# Helm local values & secrets
+*values-local.yaml
+*values.secret.yaml
+helm/**/values-local.yaml
+helm/**/values.secret.yaml

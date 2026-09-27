@@ -1,0 +1,39 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: trading-config
+  labels:
+    {{- include "trading-platform.labels" . | nindent 4 }}
+data:
+  API_HOST: "0.0.0.0"
+  API_PORT: "8000"
+  API_BASE_URL: "http://api-gateway:8000"
+
+  SCAN_INTERVAL_MINUTES: {{ .Values.strategy.scanIntervalMinutes | quote }}
+  RESOLVE_INTERVAL_MINUTES: {{ .Values.strategy.resolveIntervalMinutes | quote }}
+
+  DRY_RUN: {{ .Values.global.dryRun | quote }}
+  RISK_PER_TRADE: {{ .Values.strategy.riskPerTrade | quote }}
+  LEVERAGE: {{ .Values.strategy.leverage | quote }}
+  MAX_POSITIONS: {{ .Values.strategy.maxPositions | quote }}
+  TIMEFRAME: {{ .Values.strategy.timeframe | quote }}
+
+  MIN_CONFIDENCE: {{ .Values.strategy.minConfidence | quote }}
+  SIGNAL_TRACKING_WINDOW_HOURS: {{ .Values.strategy.signalTrackingWindowHours | quote }}
+  HIGHER_TF_ALIGNMENT_BOOST: {{ .Values.strategy.higherTfAlignmentBoost | quote }}
+  HIGHER_TF_CONFLICT_PENALTY: {{ .Values.strategy.higherTfConflictPenalty | quote }}
+  FUNDING_THRESHOLD: {{ .Values.strategy.fundingThreshold | quote }}
+  FUNDING_EXTREME_THRESHOLD: {{ .Values.strategy.fundingExtremeThreshold | quote }}
+
+  TRADING_SESSION_START: {{ .Values.global.tradingSessionStart | quote }}
+  TRADING_SESSION_END: {{ .Values.global.tradingSessionEnd | quote }}
+  TRADING_TIMEZONE: {{ .Values.global.tradingTimezone | quote }}
+
+  LOG_LEVEL: {{ .Values.global.logLevel | quote }}
+  JSON_LOGS: {{ .Values.global.jsonLogs | quote }}
+
+  LLM_ENABLED: {{ .Values.llm.enabled | quote }}
+  OLLAMA_URL: {{ .Values.llm.url | quote }}
+  LLM_MODEL: {{ .Values.llm.model | quote }}
+  LLM_TIMEOUT_SECONDS: {{ .Values.llm.timeoutSeconds | quote }}
+  LLM_MIN_GRADE_FOR_TELEGRAM: {{ .Values.llm.minGradeForTelegram | quote }}

@@ -1,0 +1,147 @@
+# Default values for trading-platform.
+global:
+  dryRun: true
+  logLevel: INFO
+  jsonLogs: false
+  tradingSessionStart: "09:00"
+  tradingSessionEnd: "18:00"
+  tradingTimezone: "Asia/Almaty"
+
+strategy:
+  riskPerTrade: "0.02"
+  leverage: "3"
+  maxPositions: "5"
+  timeframe: "15m"
+  minConfidence: "60"
+  scanIntervalMinutes: "15"
+  resolveIntervalMinutes: "30"
+  signalTrackingWindowHours: "4"
+  higherTfAlignmentBoost: "15"
+  higherTfConflictPenalty: "25"
+  fundingThreshold: "0.0001"
+  fundingExtremeThreshold: "0.0005"
+
+secrets:
+  binance:
+    apiKey: ""
+    apiSecret: ""
+    testnet: "false"
+  telegram:
+    enabled: "true"
+    botToken: ""
+    chatId: ""
+    allowedUserIds: ""
+    allowedUsernames: ""
+
+llm:
+  enabled: true
+  url: "http://192.168.1.20:11434"
+  model: "qwen3.5:9b"
+  timeoutSeconds: "15.0"
+  minGradeForTelegram: "B"
+
+database:
+  host: "postgres"
+  port: 5432
+  user: "trading"
+  password: "trading"
+  name: "trading"
+
+rabbitmq:
+  host: "rabbitmq"
+  port: 5672
+  user: "trading"
+  password: "trading"
+
+redis:
+  host: "redis"
+  port: 6379
+  db: "0"
+
+migrations:
+  enabled: false # БД оставляем пустой по запросу, миграции будут запущены позже
+
+image:
+  repository: localhost:5000/trading
+  tag: latest
+  pullPolicy: Always
+
+services:
+  apiGateway:
+    enabled: true
+    replicas: 1
+    port: 8000
+    resources:
+      requests:
+        memory: "256Mi"
+        cpu: "200m"
+      limits:
+        memory: "512Mi"
+        cpu: "500m"
+
+  signalGenerator:
+    enabled: true
+    replicas: 1
+    resources:
+      requests:
+        memory: "256Mi"
+        cpu: "250m"
+      limits:
+        memory: "512Mi"
+        cpu: "600m"
+
+  signalTracker:
+    enabled: true
+    replicas: 1
+    resources:
+      requests:
+        memory: "128Mi"
+        cpu: "100m"
+      limits:
+        memory: "256Mi"
+        cpu: "300m"
+
+  orderExecutor:
+    enabled: true
+    replicas: 1
+    resources:
+      requests:
+        memory: "128Mi"
+        cpu: "100m"
+      limits:
+        memory: "256Mi"
+        cpu: "300m"
+
+  telegramBot:
+    enabled: true
+    replicas: 1
+    resources:
+      requests:
+        memory: "128Mi"
+        cpu: "100m"
+      limits:
+        memory: "256Mi"
+        cpu: "300m"
+
+  websocketService:
+    enabled: true
+    replicas: 1
+    port: 8001
+    resources:
+      requests:
+        memory: "128Mi"
+        cpu: "150m"
+      limits:
+        memory: "256Mi"
+        cpu: "400m"
+
+  llmFilter:
+    enabled: true
+    replicas: 1
+    resources:
+      requests:
+        memory: "256Mi"
+        cpu: "200m"
+      limits:
+        memory: "512Mi"
+        cpu: "500m"

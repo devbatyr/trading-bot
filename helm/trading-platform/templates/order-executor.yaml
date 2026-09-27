@@ -1,0 +1,36 @@
+{{- if .Values.services.orderExecutor.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-executor
+  labels:
+    app: order-executor
+    {{- include "trading-platform.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.services.orderExecutor.replicas }}
+  selector:
+    matchLabels:
+      app: order-executor
+  template:
+    metadata:
+      labels:
+        app: order-executor
+    spec:
+      containers:
+        - name: order-executor
+          image: "{{ .Values.image.repository }}/order-executor:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: trading-config
+            - secretRef:
+                name: database-secret
+            - secretRef:
+                name: rabbitmq-secret
+            - secretRef:
+                name: redis-secret
+            - secretRef:
+                name: trading-secrets
+          resources:
+            {{- toYaml .Values.services.orderExecutor.resources | nindent 12 }}
+{{- end }}

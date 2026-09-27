@@ -90,10 +90,10 @@ class SignalResolver:
                 logger.warning("No klines data", signal_id=signal.id)
                 return None
 
-            # Filter klines within window
+            # Filter klines within window (include candles that overlap with signal lifetime)
             window_klines = [
                 k for k in klines
-                if start_time <= k["open_time"] <= end_time
+                if k.get("close_time", k["open_time"] + 15 * 60 * 1000) >= start_time and k["open_time"] <= end_time
             ]
 
             if not window_klines:

@@ -1,0 +1,36 @@
+{{- if .Values.services.signalGenerator.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: signal-generator
+  labels:
+    app: signal-generator
+    {{- include "trading-platform.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.services.signalGenerator.replicas }}
+  selector:
+    matchLabels:
+      app: signal-generator
+  template:
+    metadata:
+      labels:
+        app: signal-generator
+    spec:
+      containers:
+        - name: signal-generator
+          image: "{{ .Values.image.repository }}/signal-generator:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: trading-config
+            - secretRef:
+                name: database-secret
+            - secretRef:
+                name: rabbitmq-secret
+            - secretRef:
+                name: redis-secret
+            - secretRef:
+                name: trading-secrets
+          resources:
+            {{- toYaml .Values.services.signalGenerator.resources | nindent 12 }}
+{{- end }}

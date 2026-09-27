@@ -1,0 +1,36 @@
+{{- if .Values.services.llmFilter.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-filter
+  labels:
+    app: llm-filter
+    {{- include "trading-platform.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.services.llmFilter.replicas }}
+  selector:
+    matchLabels:
+      app: llm-filter
+  template:
+    metadata:
+      labels:
+        app: llm-filter
+    spec:
+      containers:
+        - name: llm-filter
+          image: "{{ .Values.image.repository }}/llm-filter:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: trading-config
+            - secretRef:
+                name: database-secret
+            - secretRef:
+                name: rabbitmq-secret
+            - secretRef:
+                name: redis-secret
+            - secretRef:
+                name: trading-secrets
+          resources:
+            {{- toYaml .Values.services.llmFilter.resources | nindent 12 }}
+{{- end }}
