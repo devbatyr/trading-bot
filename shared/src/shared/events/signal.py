@@ -31,9 +31,8 @@ class SignalRawEvent(BaseEvent):
     indicators: Optional[dict[str, Any]] = None
     confluences: Optional[list[str]] = None
 
-    # News
-    news_sentiment: Optional[str] = None
-    news_titles: Optional[list[str]] = None
+    # ML & Preference
+    trader_approval_prob: Optional[float] = None
 
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
@@ -58,6 +57,9 @@ class SignalCreatedEvent(BaseEvent):
     funding_rate: Optional[float] = None
     market_structure: Optional[dict[str, Any]] = None
     technical_score: Optional[float] = None
+
+    # ML & Preference
+    trader_approval_prob: Optional[float] = None
 
     # LLM Analysis
     llm_grade: Optional[str] = None  # A, B, C

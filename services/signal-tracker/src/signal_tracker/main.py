@@ -25,6 +25,14 @@ async def main():
     # Initialize database
     init_db()
 
+    # Backfill decision quadrants if any missing (TASK-4.2)
+    try:
+        from signal_tracker.feedback import FeedbackLoopService
+        backfilled = FeedbackLoopService.backfill_all_quadrants()
+        logger.info("Feedback quadrant startup backfill completed", backfilled=backfilled)
+    except Exception as e:
+        logger.warning("Feedback quadrant backfill failed", error=str(e))
+
     # Connect to RabbitMQ
     mq_client = await get_rabbitmq_client()
     logger.info("Connected to RabbitMQ")

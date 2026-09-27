@@ -43,6 +43,36 @@ class WeightedScoringEngine:
     WEIGHT_MICROSTRUCTURE = 0.15
 
     @classmethod
+    def get_weights(cls) -> dict[str, float]:
+        """Get current category weights."""
+        return {
+            "trend": cls.WEIGHT_TREND,
+            "momentum": cls.WEIGHT_MOMENTUM,
+            "volatility": cls.WEIGHT_VOLATILITY,
+            "volume": cls.WEIGHT_VOLUME,
+            "microstructure": cls.WEIGHT_MICROSTRUCTURE,
+        }
+
+    @classmethod
+    def set_weights(
+        cls,
+        trend: float,
+        momentum: float,
+        volatility: float,
+        volume: float,
+        microstructure: float,
+    ) -> None:
+        """Set normalized category weights (dynamic calibration)."""
+        total = trend + momentum + volatility + volume + microstructure
+        if total <= 0:
+            return
+        cls.WEIGHT_TREND = round(trend / total, 4)
+        cls.WEIGHT_MOMENTUM = round(momentum / total, 4)
+        cls.WEIGHT_VOLATILITY = round(volatility / total, 4)
+        cls.WEIGHT_VOLUME = round(volume / total, 4)
+        cls.WEIGHT_MICROSTRUCTURE = round(microstructure / total, 4)
+
+    @classmethod
     def evaluate(
         cls,
         df: pd.DataFrame,

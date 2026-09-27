@@ -42,6 +42,7 @@ class SignalOutcome(Base):
     window_hours: Mapped[int] = mapped_column(Integer, default=4)
 
     resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    decision_quadrant: Mapped[Optional[str]] = mapped_column(String(30), nullable=True, index=True)
 
     # Relations
     signal: Mapped[TradeSignal] = relationship(

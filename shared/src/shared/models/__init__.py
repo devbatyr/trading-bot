@@ -19,6 +19,7 @@ from shared.models.outcome import (
 )
 from shared.models.user import UserSettings
 from shared.models.trader_action import TraderAction
+from shared.models.calibration import CalibrationLog
 
 __all__ = [
     # Enums
@@ -36,4 +37,5 @@ __all__ = [
     "SystemState",
     "UserSettings",
     "TraderAction",
+    "CalibrationLog",
 ]

@@ -92,6 +92,7 @@ async def handle_raw_signal(
         funding_rate=body.get("funding_rate"),
         technical_score=body.get("technical_score"),
         market_structure=body.get("market_structure"),
+        trader_approval_prob=body.get("trader_approval_prob"),
         llm_grade=llm_grade,
         llm_analysis=analysis_dict,
         llm_bypassed=llm_bypassed,

@@ -13,6 +13,8 @@ dependencies = [
     "pandas-ta>=0.4.67b0",
     "numpy>=1.24.0",
     "scipy>=1.11.0",
+    "scikit-learn>=1.4.0",
+    "lightgbm>=4.3.0",
 ]
 
 [tool.hatch.build.targets.wheel]

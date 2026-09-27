@@ -14,6 +14,7 @@ from shared.models import (
     SignalOutcome,
     SignalOutcomeStatus,
 )
+from signal_tracker.feedback import FeedbackLoopService
 
 logger = get_logger(__name__)
 
@@ -184,10 +185,18 @@ class SignalResolver:
         """Save resolution outcome to database."""
         try:
             with get_db() as db:
+                # Classify decision quadrant (TASK-4.2)
+                quadrant = FeedbackLoopService.classify_outcome_quadrant(
+                    db=db,
+                    signal_id=result.signal_id,
+                    outcome=result.outcome,
+                )
+
                 # Create outcome
                 outcome = SignalOutcome(
                     signal_id=result.signal_id,
                     outcome=result.outcome,
+                    decision_quadrant=quadrant,
                     max_profit_pct=result.max_profit_pct,
                     max_loss_pct=result.max_loss_pct,
                     final_price=result.final_price,

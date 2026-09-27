@@ -12,7 +12,7 @@ strategy:
   leverage: "3"
   maxPositions: "5"
   timeframe: "15m"
-  minConfidence: "60"
+  minConfidence: "77.8"
   scanIntervalMinutes: "15"
   resolveIntervalMinutes: "30"
   signalTrackingWindowHours: "4"

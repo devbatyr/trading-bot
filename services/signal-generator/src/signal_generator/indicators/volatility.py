@@ -22,9 +22,17 @@ class VolatilityMetrics:
 class VolatilityAnalyzer:
     """Calculates volatility metrics and determines market regimes."""
 
-    @staticmethod
-    def analyze(df: pd.DataFrame) -> VolatilityMetrics:
+    BASE_SL_MULTIPLIER: float = 1.5
+
+    @classmethod
+    def set_base_sl_multiplier(cls, val: float) -> None:
+        """Set base SL multiplier (dynamic calibration)."""
+        cls.BASE_SL_MULTIPLIER = round(float(val), 2)
+
+    @classmethod
+    def analyze(cls, df: pd.DataFrame) -> VolatilityMetrics:
         """Calculate ATR percentiles, BB squeeze, and classify market regime."""
+        base_sl = cls.BASE_SL_MULTIPLIER
         if len(df) < 30:
             return VolatilityMetrics(
                 atr=0.0,
@@ -34,7 +42,7 @@ class VolatilityAnalyzer:
                 is_squeeze=False,
                 market_regime="ranging",
                 adx=20.0,
-                sl_multiplier=1.5,
+                sl_multiplier=base_sl,
                 min_risk_reward=2.0,
             )
 
@@ -90,14 +98,14 @@ class VolatilityAnalyzer:
         # 5. Adaptive SL Multiplier & Risk:Reward Requirement
         if atr_pct > 80.0:
             # Extreme volatility: widen stop to avoid noise, demand better R:R
-            sl_multiplier = 2.0
+            sl_multiplier = round(base_sl * 1.33, 2)
             min_risk_reward = 2.5
         elif atr_pct < 25.0:
             # Squeeze / low volatility: tight stop, standard R:R
-            sl_multiplier = 1.3
+            sl_multiplier = round(base_sl * 0.87, 2)
             min_risk_reward = 2.0
         else:
-            sl_multiplier = 1.5
+            sl_multiplier = round(base_sl, 2)
             min_risk_reward = 2.0
 
         return VolatilityMetrics(

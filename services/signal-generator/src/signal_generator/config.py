@@ -16,7 +16,7 @@ class ServiceConfig(BaseSettings):
     scan_interval_minutes: int = 15
     resolve_interval_minutes: int = 30
     signal_tracking_window_hours: int = 4
-    min_confidence: float = 60.0
+    min_confidence: float = 77.8
 
     # Timeframes for analysis
     primary_timeframe: str = "15m"

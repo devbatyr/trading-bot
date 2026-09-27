@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from shared.config import get_config
 from shared.logger import setup_logging
 
-from api_gateway.routers import signals, positions, stats, account, health, mode
+from api_gateway.routers import signals, positions, stats, account, health, mode, learning
 
 
 @asynccontextmanager
@@ -50,6 +50,7 @@ def create_app() -> FastAPI:
     app.include_router(stats.router, prefix="/api/v1/stats", tags=["stats"])
     app.include_router(account.router, prefix="/api/v1/account", tags=["account"])
     app.include_router(mode.router, prefix="/api/v1/mode", tags=["mode"])
+    app.include_router(learning.router, prefix="/api/v1/learning", tags=["learning"])
 
     return app
 

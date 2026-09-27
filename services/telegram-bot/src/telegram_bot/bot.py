@@ -151,6 +151,8 @@ class TradingTelegramBot:
         self.application.add_handler(CommandHandler("scan", self.cmd_scan))
         self.application.add_handler(CommandHandler("mode", self.cmd_mode))
         self.application.add_handler(CommandHandler("close", self.cmd_close))
+        self.application.add_handler(CommandHandler("matrix", self.cmd_matrix))
+        self.application.add_handler(CommandHandler("calibrate", self.cmd_calibrate))
         self.application.add_handler(CallbackQueryHandler(self.handle_callback))
 
         # Start polling
@@ -180,6 +182,8 @@ class TradingTelegramBot:
             BotCommand("positions", "📈 Все открытые позиции"),
             BotCommand("close", "🔒 Закрыть позицию /close_123"),
             BotCommand("report", "📊 Общая сводка и статистика"),
+            BotCommand("matrix", "🧩 Матрица решений (True/False Pos)"),
+            BotCommand("calibrate", "⚖️ Автокалибровка порогов и весов"),
             BotCommand("approved", "🟢 Исполненные сделки"),
             BotCommand("rejected", "🔴 Отклонённые сигналы"),
             BotCommand("missed", "💔 Упущенная прибыль"),
@@ -200,13 +204,15 @@ class TradingTelegramBot:
         username_str = f" (@{update.effective_user.username})" if update.effective_user and update.effective_user.username else ""
         await update.message.reply_text(
             f"👋 Привет, {user_name}{username_str}!\n\n"
-            "🤖 Trading Bot [Binance Futures]\n\n"
+            "🤖 Trading Bot [Binance Futures — Phase 4 Active]\n\n"
             "💰 /status — баланс аккаунта и режим работы\n"
             "🔍 /scan — запустить сканирование рынка (50 пар)\n"
             "📡 /signals — ожидающие сигналы (список)\n"
             "✅ /pending — сигналы с кнопками Approve/Reject\n"
             "📈 /positions — открытые позиции + кнопка закрытия\n"
             "📊 /report — общая сводка и статистика\n"
+            "🧩 /matrix — 4-квадрантная матрица решений и спасённый депозит\n"
+            "⚖️ /calibrate — автокалибровка весов и порогов\n"
             "🟢 /approved — исполненные сделки\n"
             "🔴 /rejected — отклонённые сигналы\n"
             "💔 /missed — упущенная прибыль\n"
@@ -438,11 +444,14 @@ class TradingTelegramBot:
             await update.message.reply_text(f"❌ Error: {e}")
 
     async def cmd_report(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle /report command."""
+        """Handle /report command with decision matrix integration (TASK-4.2)."""
+        self._ensure_chat_id(update)
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.get(f"{self.api_base_url}/api/v1/stats/summary")
                 data = response.json()
+                feedback_resp = await client.get(f"{self.api_base_url}/api/v1/learning/feedback")
+                feedback_data = feedback_resp.json() if feedback_resp.status_code == 200 else {}
 
             text = "📊 Trading Report\n\n"
 
@@ -470,11 +479,97 @@ class TradingTelegramBot:
                     f"\nTrades:\n"
                     f"  Closed: {trades['total_closed']}\n"
                     f"  Win Rate: {trades['win_rate']}%\n"
-                    f"  Total PnL: {pnl_emoji} {trades['total_pnl']:+.2f} USDT"
+                    f"  Total PnL: {pnl_emoji} {trades['total_pnl']:+.2f} USDT\n"
+                )
+
+            # Phase 4: Decision Matrix & Saved Capital
+            if feedback_data:
+                dm = feedback_data.get("decision_matrix", {})
+                fi = feedback_data.get("financial_impact", {})
+                text += (
+                    f"\n🧩 Decision Matrix:\n"
+                    f"  🎯 True Positive (TP): {dm.get('true_positives', 0)}\n"
+                    f"  🛑 False Positive (SL): {dm.get('false_positives', 0)}\n"
+                    f"  🛡️ Correct Rejection: {dm.get('correct_rejections', 0)}\n"
+                    f"  💔 Missed Opp: {dm.get('missed_opportunities', 0)}\n"
+                    f"  🛡️ Спасённый депозит: +{fi.get('saved_capital_pct', 0):.2f}%\n"
+                    f"  ⚡ Чистая альфа: {fi.get('net_decision_alpha_pct', 0):+.2f}%\n"
                 )
 
             await update.message.reply_text(text)
 
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def cmd_matrix(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /matrix command — 4-quadrant decision matrix (TASK-4.2)."""
+        self._ensure_chat_id(update)
+        try:
+            async with httpx.AsyncClient() as client:
+                resp = await client.get(f"{self.api_base_url}/api/v1/learning/feedback")
+                data = resp.json()
+
+            m = data.get("decision_matrix", {})
+            f = data.get("financial_impact", {})
+            w = data.get("winrate_metrics", {})
+
+            alpha_sign = "+" if f.get("net_decision_alpha_pct", 0) >= 0 else ""
+
+            text = (
+                "🧩 *Матрица решений трейдера (Decision Matrix)*\n\n"
+                f"🎯 *True Positive* (Вход + TP): `{m.get('true_positives', 0)}`\n"
+                f"🛑 *False Positive* (Вход + SL): `{m.get('false_positives', 0)}`\n"
+                f"🛡️ *Correct Rejection* (Сброс + SL): `{m.get('correct_rejections', 0)}`\n"
+                f"💔 *Missed Opportunity* (Сброс + TP): `{m.get('missed_opportunities', 0)}`\n"
+                f"⚪ *Neutral*: `{m.get('neutral', 0)}`\n\n"
+                f"📊 *Финансовый эффект:*\n"
+                f"🛡️ Спасённый капитал: `+{f.get('saved_capital_pct', 0):.2f}%`\n"
+                f"💔 Упущенная прибыль: `-{f.get('missed_profit_pct', 0):.2f}%`\n"
+                f"⚡ Чистая альфа трейдера: `{alpha_sign}{f.get('net_decision_alpha_pct', 0):.2f}%`\n\n"
+                f"📈 Винрейт бота (raw): `{w.get('algo_raw_winrate_pct', 0)}%`\n"
+                f"🏆 Винрейт с фильтром трейдера: `{w.get('trader_filtered_winrate_pct', 0)}%`\n"
+                f"🎯 Точность отсева (Precision): `{w.get('filter_precision_pct', 0)}%`"
+            )
+            await update.message.reply_text(text, parse_mode="Markdown")
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def cmd_calibrate(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /calibrate command — trigger or inspect parameter calibration (TASK-4.3)."""
+        self._ensure_chat_id(update)
+        args = context.args or []
+        if args and args[0].lower() == "run":
+            try:
+                async with httpx.AsyncClient() as client:
+                    resp = await client.post(f"{self.api_base_url}/api/v1/learning/calibration/run")
+                    data = resp.json()
+                adjustments = data.get("adjustments", [])
+                if not adjustments:
+                    await update.message.reply_text("⚖️ Калибровка выполнена: параметры уже в оптимальном диапазоне.")
+                else:
+                    text = "⚙️ *Параметры успешно откалиброваны:*\n\n"
+                    for adj in adjustments:
+                        text += f"• `{adj['parameter']}`: `{adj['old_value']}` ➔ `{adj['new_value']}` ({adj['change_pct']:+.1f}%)\n  _{adj['reason']}_\n"
+                    await update.message.reply_text(text, parse_mode="Markdown")
+            except Exception as e:
+                await update.message.reply_text(f"❌ Ошибка калибровки: {e}")
+            return
+
+        try:
+            async with httpx.AsyncClient() as client:
+                hist_resp = await client.get(f"{self.api_base_url}/api/v1/learning/calibration/history?limit=5")
+                hist = hist_resp.json()
+
+            text = "⚖️ *Автокалибровка порогов и весов*\n\n"
+            if hist:
+                text += "Последние корректировки:\n"
+                for h in hist:
+                    text += f"• `{h['parameter_name']}`: `{h['old_value']}` ➔ `{h['new_value']}` ({h['change_pct']:+.1f}%)\n  _{h['reason']}_\n"
+            else:
+                text += "История калибровок пуста (дефолтные параметры активны: min_confidence 77.8%, SL 1.5x ATR).\n"
+
+            text += "\nДля запуска: `/calibrate run`"
+            await update.message.reply_text(text, parse_mode="Markdown")
         except Exception as e:
             await update.message.reply_text(f"❌ Error: {e}")
 
@@ -791,6 +886,18 @@ class TradingTelegramBot:
 
     async def notify_signal(self, signal_data: dict):
         """Send signal notification with LLM grading and analysis."""
+        # Filter out signals below confidence threshold
+        min_conf = float(os.getenv("MIN_CONFIDENCE", "77.8"))
+        confidence = float(signal_data.get("confidence", 0.0))
+        if confidence < min_conf:
+            logger.info(
+                "Skipping signal notification below confidence threshold",
+                signal_id=signal_data.get("signal_id"),
+                confidence=confidence,
+                min_confidence=min_conf,
+            )
+            return
+
         if not self.chat_id:
             self._load_chat_id_from_redis()
 
@@ -833,6 +940,10 @@ class TradingTelegramBot:
 
         if signal_data.get("funding_rate") is not None:
             text += f"Funding: {signal_data['funding_rate']:.4%}\n"
+
+        trader_prob = signal_data.get("trader_approval_prob")
+        if trader_prob is not None:
+            text += f"🎯 Одобрение трейдера: {trader_prob * 100:.0f}%\n"
 
         if llm_analysis and not bypassed:
             reasoning = llm_analysis.get("reasoning")
