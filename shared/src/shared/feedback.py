@@ -57,7 +57,12 @@ def determine_decision_quadrant(
     if outcome == SignalOutcomeStatus.NEUTRAL.value:
         return QUADRANT_NEUTRAL
 
-    is_approved = has_approval or signal_status == SignalStatus.APPROVED.value
+    # Without a human in the loop there are no TraderAction rows: auto-selected signals are
+    # recognised by their status (APPROVED = selected, EXECUTED = opened).
+    is_approved = has_approval or signal_status in (
+        SignalStatus.APPROVED.value,
+        SignalStatus.EXECUTED.value,
+    )
     is_rejected = has_rejection or signal_status in (
         SignalStatus.REJECTED.value,
         SignalStatus.EXPIRED.value,
