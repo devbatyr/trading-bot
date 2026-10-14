@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from shared.config import get_config
+from shared.database import ensure_schema_ready
 from shared.logger import setup_logging
 
 from api_gateway.routers import signals, positions, stats, account, health, mode, learning
@@ -17,6 +18,7 @@ async def lifespan(app: FastAPI):
     # Startup
     config = get_config()
     setup_logging(level=config.log_level, json_format=config.json_logs)
+    ensure_schema_ready()
 
     yield
 

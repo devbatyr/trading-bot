@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from shared.config import get_config
 from shared.logger import get_logger
-from shared.models.base import Base
 
 logger = get_logger(__name__)
 
@@ -85,11 +84,43 @@ def get_db() -> Generator[Session, None, None]:
         session.close()
 
 
-def init_db() -> None:
-    """Initialize database - create all tables."""
-    logger.info("Initializing database...")
-    Base.metadata.create_all(bind=get_engine())
-    logger.info("Database initialized successfully")
+# Alembic head this code expects. tests/test_schema_version.py keeps it equal to the real head.
+EXPECTED_SCHEMA_REVISION = "005"
+
+
+class SchemaNotReadyError(RuntimeError):
+    """Database schema is not at the revision this code expects."""
+
+
+def ensure_schema_ready(timeout_seconds: float = 60.0, interval_seconds: float = 3.0) -> None:
+    """Fail fast unless ``alembic_version`` equals EXPECTED_SCHEMA_REVISION. Never creates tables.
+
+    The schema is owned by alembic (the ``migrate`` job). Services may start before it finishes,
+    so retry for a while, then raise SchemaNotReadyError with a readable message.
+    """
+    import time
+
+    from sqlalchemy import text
+
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        current = None
+        error = None
+        try:
+            with get_engine().connect() as conn:
+                current = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        except Exception as e:  # missing table / DB not reachable yet
+            error = str(e).splitlines()[0]
+
+        if current == EXPECTED_SCHEMA_REVISION:
+            logger.info("Database schema is ready", revision=current)
+            return
+        if time.monotonic() >= deadline:
+            raise SchemaNotReadyError(
+                f"Database schema revision is {current!r} (expected {EXPECTED_SCHEMA_REVISION!r})"
+                f"{': ' + error if error else ''}. Run `alembic upgrade head` (docker compose: the migrate service)."
+            )
+        time.sleep(interval_seconds)
 
 
 def get_pending_signals(db: Session):

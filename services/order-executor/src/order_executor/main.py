@@ -4,7 +4,7 @@ import asyncio
 import signal
 
 from shared.config import get_config
-from shared.database import get_db, init_db
+from shared.database import ensure_schema_ready, get_db
 from shared.logger import get_logger, setup_logging
 from shared.models import ExecutedTrade, TradeStatus
 from shared.mq import (
@@ -27,7 +27,7 @@ async def main():
     logger.info("Starting Order Executor Service")
 
     # Initialize database
-    init_db()
+    ensure_schema_ready()
 
     # Connect to RabbitMQ
     mq_client = await get_rabbitmq_client()

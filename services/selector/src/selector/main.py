@@ -3,7 +3,7 @@
 import asyncio
 import signal
 
-from shared.database import init_db
+from shared.database import ensure_schema_ready
 from shared.logger import get_logger, setup_logging
 from shared.mq import get_rabbitmq_client, QUEUE_SIGNAL_SCORED
 
@@ -20,8 +20,7 @@ async def main() -> None:
 
     logger.info("Starting Selector Service", model_version=MODEL_VERSION)
 
-    init_db()
-    logger.info("Database initialized")
+    ensure_schema_ready()
 
     from shared.metrics import start_service_metrics
     start_service_metrics(8016)

@@ -140,6 +140,10 @@ alembic upgrade head
 7. Настройте параметры бота: `/settings` (инлайн-кнопки риска 1/2/3%).
 8. Остановить открытие новых сделок: `/pause`, вернуть: `/resume`.
 
+## Схема БД
+
+Таблицы создаёт только alembic (сервис `migrate` в compose, init-контейнер api-gateway в k8s). Сервисы при старте лишь проверяют, что `alembic_version` равен `shared.database.EXPECTED_SCHEMA_REVISION` (ждут до 60 с, иначе выходят с понятной ошибкой). При добавлении миграции обновите эту константу — `tests/test_schema_version.py` это проверяет.
+
 ## Конвенция времени
 
 В Python — naive UTC (`datetime.utcnow()`), в БД — `timestamptz`, сессия БД принудительно в UTC (`shared.database`); значения из БД перед арифметикой пропускать через `shared.timeutil.to_naive_utc`.

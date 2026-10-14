@@ -4,7 +4,7 @@ import asyncio
 import signal
 
 from shared.config import get_config
-from shared.database import init_db
+from shared.database import ensure_schema_ready
 from shared.logger import get_logger, setup_logging
 from shared.mq import (
     get_rabbitmq_client,
@@ -32,7 +32,7 @@ async def main():
     logger.info("Starting Telegram Bot Service")
 
     # Initialize database
-    init_db()
+    ensure_schema_ready()
 
     # Start Prometheus metrics server (TASK-5.6)
     from shared.metrics import start_service_metrics
