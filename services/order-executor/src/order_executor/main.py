@@ -4,8 +4,9 @@ import asyncio
 import signal
 
 from shared.config import get_config
-from shared.database import init_db
+from shared.database import get_db, init_db
 from shared.logger import get_logger, setup_logging
+from shared.models import ExecutedTrade, TradeStatus
 from shared.mq import (
     get_rabbitmq_client,
     QUEUE_SIGNAL_SELECTED,
