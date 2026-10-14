@@ -2,8 +2,8 @@
 
 from shared.events.signal import (
     SignalRawEvent,
-    SignalCreatedEvent,
-    SignalApprovedEvent,
+    SignalScoredEvent,
+    SignalSelectedEvent,
     SignalRejectedEvent,
     SignalsResolvedEvent,
     TriggerResolveEvent,
@@ -22,8 +22,8 @@ from shared.events.base import BaseEvent
 __all__ = [
     "BaseEvent",
     "SignalRawEvent",
-    "SignalCreatedEvent",
-    "SignalApprovedEvent",
+    "SignalScoredEvent",
+    "SignalSelectedEvent",
     "SignalRejectedEvent",
     "SignalsResolvedEvent",
     "TriggerResolveEvent",

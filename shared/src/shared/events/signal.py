@@ -9,7 +9,7 @@ from shared.events.base import BaseEvent
 
 
 class SignalRawEvent(BaseEvent):
-    """Emitted when raw signal is generated before LLM analysis."""
+    """Emitted by signal-generator for every candidate that passed the scanner."""
 
     event_type: Literal["signal.raw"] = "signal.raw"
 
@@ -31,16 +31,16 @@ class SignalRawEvent(BaseEvent):
     indicators: Optional[dict[str, Any]] = None
     confluences: Optional[list[str]] = None
 
-    # ML & Preference
-    trader_approval_prob: Optional[float] = None
+    # Candidates of one scanner run share scan_id (selector batches by it)
+    scan_id: Optional[str] = None
 
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
-class SignalCreatedEvent(BaseEvent):
-    """Emitted when a trading signal is ready (after LLM enrichment or bypass)."""
+class SignalScoredEvent(BaseEvent):
+    """Emitted by news-filter: candidate enriched with news features."""
 
-    event_type: Literal["signal.created"] = "signal.created"
+    event_type: Literal["signal.scored"] = "signal.scored"
 
     signal_id: int
     symbol: str
@@ -52,48 +52,52 @@ class SignalCreatedEvent(BaseEvent):
     take_profit: float
     risk_reward_ratio: float
 
-    # Context
+    # Context & Technicals (passed through from signal.raw)
     higher_tf_trend: Optional[str] = None
     funding_rate: Optional[float] = None
     market_structure: Optional[dict[str, Any]] = None
     technical_score: Optional[float] = None
+    indicators: Optional[dict[str, Any]] = None
+    confluences: Optional[list[str]] = None
 
-    # ML & Preference
-    trader_approval_prob: Optional[float] = None
+    # News features: typed probabilities, or {"status": "unavailable"}
+    news_features: Optional[dict[str, Any]] = None
+    news_bypassed: bool = False
 
-    # LLM Analysis
-    llm_grade: Optional[str] = None  # A, B, C
-    llm_analysis: Optional[dict[str, Any]] = None
-    llm_bypassed: bool = False
-
-    # News
-    news_sentiment: Optional[str] = None
-    news_titles: Optional[list[str]] = None
-
+    scan_id: Optional[str] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
-class SignalApprovedEvent(BaseEvent):
-    """Emitted when a signal is approved by user."""
+class SignalSelectedEvent(BaseEvent):
+    """Emitted by selector: candidate chosen for execution."""
 
-    event_type: Literal["signal.approved"] = "signal.approved"
+    event_type: Literal["signal.selected"] = "signal.selected"
 
     signal_id: int
-    approved_at: datetime = Field(default_factory=datetime.utcnow)
-    approved_by: str = "telegram"  # telegram, auto, api
-    telegram_user_id: Optional[int] = None
-    telegram_username: Optional[str] = None
-    reaction_time_seconds: Optional[int] = None
+    symbol: str
+    direction: str  # long/short
+
+    scan_id: Optional[str] = None
+    selector_score: Optional[float] = None
+    selector_rank: Optional[int] = None
+    selector_model_version: Optional[str] = None
+    size_factor: float = 1.0
+    decision_source: str = "auto"  # auto / manual_override (api-gateway emergency path)
+
+    news_features: Optional[dict[str, Any]] = None
+    news_bypassed: bool = False
+
+    selected_at: datetime = Field(default_factory=datetime.utcnow)
 
 
 class SignalRejectedEvent(BaseEvent):
-    """Emitted when a signal is rejected by user."""
+    """Emitted when a signal is rejected (selector, risk manager or manual override)."""
 
     event_type: Literal["signal.rejected"] = "signal.rejected"
 
     signal_id: int
     rejected_at: datetime = Field(default_factory=datetime.utcnow)
-    rejected_by: str = "telegram"
+    rejected_by: str = "selector"
     telegram_user_id: Optional[int] = None
     telegram_username: Optional[str] = None
     reject_reason: Optional[str] = None
