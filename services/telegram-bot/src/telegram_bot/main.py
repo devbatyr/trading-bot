@@ -8,7 +8,6 @@ from shared.database import init_db
 from shared.logger import get_logger, setup_logging
 from shared.mq import (
     get_rabbitmq_client,
-    QUEUE_SIGNAL_CREATED,
     QUEUE_TRADE_EXECUTED,
     QUEUE_SIGNALS_RESOLVED,
     QUEUE_MORNING_BRIEFING,
@@ -16,7 +15,6 @@ from shared.mq import (
 
 from telegram_bot.bot import TradingTelegramBot
 from telegram_bot.consumer import (
-    handle_signal_created,
     handle_trade_executed,
     handle_signals_resolved,
     handle_morning_briefing,
@@ -49,10 +47,6 @@ async def main():
     logger.info("Connected to RabbitMQ")
 
     # Subscribe to queues
-    await mq_client.subscribe(
-        QUEUE_SIGNAL_CREATED,
-        lambda body: handle_signal_created(body, bot),
-    )
     await mq_client.subscribe(
         QUEUE_TRADE_EXECUTED,
         lambda body: handle_trade_executed(body, bot),

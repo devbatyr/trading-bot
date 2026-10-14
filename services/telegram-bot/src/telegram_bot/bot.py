@@ -164,14 +164,13 @@ class TradingTelegramBot:
         self.application.add_handler(CommandHandler("start", self.cmd_start))
         self.application.add_handler(CommandHandler("status", self.cmd_status))
         self.application.add_handler(CommandHandler("signals", self.cmd_signals))
-        self.application.add_handler(CommandHandler("pending", self.cmd_pending))
         self.application.add_handler(CommandHandler("positions", self.cmd_positions))
         self.application.add_handler(CommandHandler("report", self.cmd_report))
-        self.application.add_handler(CommandHandler("approved", self.cmd_approved))
-        self.application.add_handler(CommandHandler("rejected", self.cmd_rejected))
-        self.application.add_handler(CommandHandler("missed", self.cmd_missed))
         self.application.add_handler(CommandHandler("scan", self.cmd_scan))
         self.application.add_handler(CommandHandler("mode", self.cmd_mode))
+        self.application.add_handler(CommandHandler("pause", self.cmd_pause))
+        self.application.add_handler(CommandHandler("resume", self.cmd_resume))
+        self.application.add_handler(CommandHandler("selector", self.cmd_selector))
         self.application.add_handler(CommandHandler("close", self.cmd_close))
         self.application.add_handler(CommandHandler("matrix", self.cmd_matrix))
         self.application.add_handler(CommandHandler("calibrate", self.cmd_calibrate))
@@ -211,23 +210,22 @@ class TradingTelegramBot:
             BotCommand("start", "ℹ️ Справка и список команд"),
             BotCommand("status", "💰 Баланс + режим работы"),
             BotCommand("mode", "🔧 Режим: active / quiet"),
+            BotCommand("pause", "⏸ Пауза: новые сделки не открываются (QUIET)"),
+            BotCommand("resume", "▶️ Возобновить работу (ACTIVE)"),
+            BotCommand("selector", "🎯 Статус модели-селектора"),
             BotCommand("scan", "🔍 Запустить сканирование рынка"),
             BotCommand("signals", "📡 Ожидающие сигналы (список)"),
-            BotCommand("pending", "✅/❌ Сигналы с кнопками App/Reject"),
             BotCommand("positions", "📈 Все открытые позиции"),
             BotCommand("analytics", "📊 График эквити и 30-дневная аналитика"),
             BotCommand("journal", "📓 Журнал действий и закрытых позиций"),
             BotCommand("watchlist", "📋 Приоритетный список монет"),
             BotCommand("alert", "🔔 Ценовые уведомления"),
-            BotCommand("settings", "⚙️ Настройки (риск, LLM, пороги)"),
+            BotCommand("settings", "⚙️ Настройки риска"),
             BotCommand("briefing", "☀️ Утренний дайджест и тепловая карта"),
             BotCommand("backtest", "📉 Бэктест стратегии на истории"),
             BotCommand("report", "📊 Общая сводка и статистика"),
             BotCommand("matrix", "🧩 Матрица решений (True/False Pos)"),
             BotCommand("calibrate", "⚖️ Автокалибровка порогов и весов"),
-            BotCommand("approved", "🟢 Исполненные сделки"),
-            BotCommand("rejected", "🔴 Отклонённые сигналы"),
-            BotCommand("missed", "💔 Упущенная прибыль"),
         ]
         try:
             await self.application.bot.set_my_commands(commands)
@@ -257,16 +255,16 @@ class TradingTelegramBot:
             "💰 /status — баланс аккаунта и режим работы\n"
             "🔍 /scan — запустить сканирование рынка (50 пар)\n"
             "📡 /signals — ожидающие сигналы (список)\n"
-            "✅ /pending — сигналы с кнопками Approve/Reject\n"
             "📈 /positions — открытые позиции + кнопка закрытия\n"
             "📊 /report — общая сводка и статистика\n"
             "🧩 /matrix — 4-квадрантная матрица решений и спасённый депозит\n"
             "⚖️ /calibrate — автокалибровка весов и порогов\n"
-            "🟢 /approved — исполненные сделки\n"
-            "🔴 /rejected — отклонённые сигналы\n"
-            "💔 /missed — упущенная прибыль\n"
-            "🔧 /mode — режим торговли (active/quiet)\n\n"
-            "Новые сигналы приходят автоматически."
+            "🔧 /mode — режим торговли (active/quiet)\n"
+            "⏸ /pause [часы] — остановить открытие новых сделок (QUIET)\n"
+            "▶️ /resume — возобновить работу (ACTIVE)\n"
+            "🎯 /selector — статус модели-селектора\n\n"
+            "Сделки открываются автоматически, бот только уведомляет. "
+            "Экстренно закрыть позицию можно через /positions или /close."
         )
 
     async def cmd_scan(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -341,52 +339,6 @@ class TradingTelegramBot:
                 )
 
             await update.message.reply_text(text)
-
-        except Exception as e:
-            await update.message.reply_text(f"❌ Error: {e}")
-
-    async def cmd_pending(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle /pending command with approve/reject buttons."""
-        self._ensure_chat_id(update)
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(
-                    f"{self.api_base_url}/api/v1/signals?status=pending"
-                )
-                signals = response.json()
-
-            if not signals:
-                await update.message.reply_text("No pending signals.")
-                return
-
-            for sig in signals[:5]:  # Show first 5 with buttons
-                emoji = "🟢" if sig["direction"] == "long" else "🔴"
-
-                text = (
-                    f"{emoji} Signal #{sig['id']}\n"
-                    f"{sig['symbol']} {sig['direction'].upper()}\n"
-                    f"Confidence: {sig['confidence_score']:.0f}%\n"
-                    f"Entry: ${sig['entry_price']:,.4f}\n"
-                    f"SL: ${sig['stop_loss']:,.4f}\n"
-                    f"TP: ${sig['take_profit']:,.4f}\n"
-                    f"R:R = 1:{sig['risk_reward_ratio']:.1f}"
-                )
-
-                keyboard = [
-                    [
-                        InlineKeyboardButton(
-                            "✅ Approve",
-                            callback_data=f"approve_{sig['id']}"
-                        ),
-                        InlineKeyboardButton(
-                            "❌ Reject",
-                            callback_data=f"reject_{sig['id']}"
-                        ),
-                    ]
-                ]
-                reply_markup = InlineKeyboardMarkup(keyboard)
-
-                await update.message.reply_text(text, reply_markup=reply_markup)
 
         except Exception as e:
             await update.message.reply_text(f"❌ Error: {e}")
@@ -822,9 +774,6 @@ class TradingTelegramBot:
 
     def _build_settings_markup(self) -> InlineKeyboardMarkup:
         risk = self._get_setting("risk_pct", "2")
-        llm = self._get_setting("llm_enabled", "true")
-        grade = self._get_setting("min_grade", "A+B")
-        conf = self._get_setting("min_conf", "77.8")
 
         def c(val, current):
             return f"✅ {val}" if str(val) == str(current) else str(val)
@@ -835,19 +784,6 @@ class TradingTelegramBot:
                 InlineKeyboardButton(c("2%", risk), callback_data="set:risk_pct:2"),
                 InlineKeyboardButton(c("3%", risk), callback_data="set:risk_pct:3"),
             ],
-            [
-                InlineKeyboardButton(f"{'✅ ' if llm == 'true' else ''}LLM Вкл 🟢", callback_data="set:llm_enabled:true"),
-                InlineKeyboardButton(f"{'✅ ' if llm == 'false' else ''}LLM Выкл 🔴", callback_data="set:llm_enabled:false"),
-            ],
-            [
-                InlineKeyboardButton(c("A only", grade), callback_data="set:min_grade:A only"),
-                InlineKeyboardButton(c("A + B", grade), callback_data="set:min_grade:A+B"),
-            ],
-            [
-                InlineKeyboardButton(c("75%", conf), callback_data="set:min_conf:75"),
-                InlineKeyboardButton(c("77.8%", conf), callback_data="set:min_conf:77.8"),
-                InlineKeyboardButton(c("80%", conf), callback_data="set:min_conf:80"),
-            ],
         ]
         return InlineKeyboardMarkup(keyboard)
 
@@ -857,10 +793,7 @@ class TradingTelegramBot:
         markup = self._build_settings_markup()
         text = (
             "⚙️ *Настройки торговой платформы (Dashboard v2)*\n\n"
-            "• *Риск на сделку:* % депозита на стоп-лосс\n"
-            "• *LLM Фильтр:* AI анализ и скоринг сигналов\n"
-            "• *Минимальный грейд:* фильтрация по качеству сетапа\n"
-            "• *Порог уверенности:* отсечение слабого технического скора\n\n"
+            "• *Риск на сделку:* % депозита на стоп-лосс\n\n"
             "_Нажмите на кнопку для моментального переключения:_"
         )
         await update.message.reply_text(text, reply_markup=markup, parse_mode="Markdown")
@@ -892,11 +825,14 @@ class TradingTelegramBot:
             return
 
         indicators = sig.indicators or {}
-        confluences = sig.confluences or []
+        confluences = (sig.technical_analysis or {}).get("confluences") or []
         conf = sig.confidence_score or 0.0
-        prob = f"{sig.trader_approval_prob * 100:.1f}%" if sig.trader_approval_prob else "N/A"
-        grade = sig.llm_grade or "B"
-        reasoning = sig.llm_reasoning or "Сетап сформирован на основе конфлуенции тренда и моментума."
+        score = f"{sig.selector_score:.2f}" if sig.selector_score is not None else "n/a"
+        rank = sig.selector_rank if sig.selector_rank is not None else "n/a"
+        model = sig.selector_model_version or "n/a"
+        source = sig.decision_source or "n/a"
+        news = (sig.news_features or {}).get("status", "ok") if sig.news_features else "n/a"
+        reasoning = sig.ai_reasoning or "Сетап сформирован на основе конфлуенции тренда и моментума."
 
         text = (
             f"🧠 *Детальный разбор сигнала #{sig.id} ({sig.symbol} {sig.direction.upper()})*\n\n"
@@ -909,8 +845,9 @@ class TradingTelegramBot:
             f"• Higher TF Trend: `{sig.higher_tf_trend or 'N/A'}`\n"
             f"• Конфлуенции: `{', '.join(confluences) if confluences else 'Trend alignment'}`\n"
             f"• Скор уверенности: `{conf:.1f}%`\n"
-            f"• Одобрение трейдера (ML): `{prob}`\n\n"
-            f"🤖 *Вердикт LLM (Грейд {grade}):*\n"
+            f"• Селектор: модель `{model}`, score `{score}`, ранг `{rank}`, источник решения `{source}`\n"
+            f"• Новостные фичи: `{news}`\n\n"
+            f"🧾 *Обоснование сканера:*\n"
             f"_{reasoning}_\n\n"
             f"💡 *Стратегия сопровождения:* Частичный TP1 50% на 1:1 R:R, перенос SL в безубыток (Breakeven), TP2 30% на 1:2 R:R, трейлинг runner 20%."
         )
@@ -1024,87 +961,6 @@ class TradingTelegramBot:
             except Exception as e:
                 logger.warning("Error in price alert check loop", error=str(e))
 
-    async def cmd_approved(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle /approved command."""
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(
-                    f"{self.api_base_url}/api/v1/signals?status=executed&limit=10"
-                )
-                signals = response.json()
-
-            if not signals:
-                await update.message.reply_text("No executed signals.")
-                return
-
-            text = f"✅ Executed Signals ({len(signals)}):\n\n"
-            for sig in signals[:10]:
-                emoji = "🟢" if sig["direction"] == "long" else "🔴"
-                text += (
-                    f"{emoji} #{sig['id']} {sig['symbol']} {sig['direction'].upper()}\n"
-                    f"   Entry: ${sig['entry_price']:,.4f}\n"
-                )
-
-            await update.message.reply_text(text)
-
-        except Exception as e:
-            await update.message.reply_text(f"❌ Error: {e}")
-
-    async def cmd_rejected(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle /rejected command."""
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(
-                    f"{self.api_base_url}/api/v1/signals?status=rejected&limit=10"
-                )
-                signals = response.json()
-
-            if not signals:
-                await update.message.reply_text("No rejected signals.")
-                return
-
-            text = f"❌ Rejected Signals ({len(signals)}):\n\n"
-            for sig in signals[:10]:
-                emoji = "🟢" if sig["direction"] == "long" else "🔴"
-                text += (
-                    f"{emoji} #{sig['id']} {sig['symbol']} {sig['direction'].upper()}\n"
-                )
-
-            await update.message.reply_text(text)
-
-        except Exception as e:
-            await update.message.reply_text(f"❌ Error: {e}")
-
-    async def cmd_missed(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle /missed command."""
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(
-                    f"{self.api_base_url}/api/v1/stats/missed"
-                )
-                missed = response.json()
-
-            if not missed:
-                await update.message.reply_text("No missed profitable signals.")
-                return
-
-            total_profit = sum(m.get("max_profit_pct", 0) for m in missed)
-
-            text = f"💔 Missed Profitable Signals ({len(missed)}):\n\n"
-            for m in missed[:10]:
-                emoji = "🟢" if m["direction"] == "long" else "🔴"
-                text += (
-                    f"{emoji} #{m['signal_id']} {m['symbol']} {m['direction'].upper()}\n"
-                    f"   Max Profit: +{m['max_profit_pct']:.2f}%\n"
-                )
-
-            text += f"\nTotal Missed: +{total_profit:.2f}%"
-
-            await update.message.reply_text(text)
-
-        except Exception as e:
-            await update.message.reply_text(f"❌ Error: {e}")
-
     async def cmd_mode(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /mode command."""
         args = context.args
@@ -1163,6 +1019,63 @@ class TradingTelegramBot:
         except Exception as e:
             await update.message.reply_text(f"❌ Error: {e}")
 
+    async def _set_mode(self, mode: str, hours: Optional[int] = None) -> dict:
+        """Set trading mode through api-gateway; returns the API response."""
+        until = None
+        if hours:
+            from datetime import datetime, timedelta
+            until = datetime.utcnow() + timedelta(hours=hours)
+
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{self.api_base_url}/api/v1/mode",
+                json={"mode": mode, "until": until.isoformat() if until else None},
+            )
+            return response.json()
+
+    async def cmd_pause(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /pause [hours] — switch to QUIET: no new signals, open positions stay managed."""
+        self._ensure_chat_id(update)
+        hours = None
+        if context.args:
+            try:
+                hours = int(context.args[0])
+            except ValueError:
+                await update.message.reply_text("Usage: /pause [hours]")
+                return
+        try:
+            data = await self._set_mode("quiet", hours)
+            if data.get("mode") == "quiet":
+                suffix = f" на {hours} ч" if hours else " до /resume"
+                await update.message.reply_text(
+                    f"⏸ QUIET{suffix}: новые сделки не открываются, открытые позиции сопровождаются."
+                )
+            else:
+                await update.message.reply_text("❌ Failed to pause")
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def cmd_resume(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /resume — switch to ACTIVE."""
+        self._ensure_chat_id(update)
+        try:
+            data = await self._set_mode("active")
+            if data.get("mode") == "active":
+                await update.message.reply_text("▶️ ACTIVE: сканирование и автоматическое открытие сделок возобновлены.")
+            else:
+                await update.message.reply_text("❌ Failed to resume")
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error: {e}")
+
+    async def cmd_selector(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /selector — selector model status (stub until ROADMAP phase 3)."""
+        self._ensure_chat_id(update)
+        await update.message.reply_text(
+            "🎯 Selector: stub\n"
+            "Модель не подключена — выбираются все сигналы, прошедшие сканер и news-filter. "
+            "Последний фильтр — риск-менеджер."
+        )
+
     async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle button callbacks with reason collection."""
         query = update.callback_query
@@ -1173,109 +1086,7 @@ class TradingTelegramBot:
         user_id = user.id if user else None
         username = user.username or (user.first_name if user else "user")
 
-        if data.startswith("approve_"):
-            signal_id = int(data.split("_")[1])
-
-            try:
-                async with httpx.AsyncClient() as client:
-                    response = await client.post(
-                        f"{self.api_base_url}/api/v1/signals/{signal_id}/approve",
-                        json={
-                            "telegram_user_id": user_id,
-                            "telegram_username": username,
-                        },
-                    )
-                    result = response.json()
-
-                if result.get("success"):
-                    await query.edit_message_text(
-                        f"✅ Signal #{signal_id} approved by @{username}!\n"
-                        f"Trade execution queued."
-                    )
-                else:
-                    await query.edit_message_text(
-                        f"❌ Failed: {result.get('message', 'Unknown error')}"
-                    )
-
-            except Exception as e:
-                await query.edit_message_text(f"❌ Error: {e}")
-
-        elif data.startswith("reject_"):
-            signal_id = int(data.split("_")[1])
-
-            # Present rejection reason keyboard (TASK-2.3)
-            keyboard = [
-                [
-                    InlineKeyboardButton("📊 Слабый сетап", callback_data=f"rr_{signal_id}_weak_setup"),
-                    InlineKeyboardButton("↕️ Плохой R:R", callback_data=f"rr_{signal_id}_bad_rr"),
-                ],
-                [
-                    InlineKeyboardButton("🔄 Не то направление", callback_data=f"rr_{signal_id}_wrong_dir"),
-                    InlineKeyboardButton("📰 Новости", callback_data=f"rr_{signal_id}_news"),
-                ],
-                [
-                    InlineKeyboardButton("💰 Уже в позиции", callback_data=f"rr_{signal_id}_in_position"),
-                    InlineKeyboardButton("🤷 Интуиция", callback_data=f"rr_{signal_id}_intuition"),
-                ],
-                [
-                    InlineKeyboardButton("⚡ Без причины", callback_data=f"rr_{signal_id}_none"),
-                    InlineKeyboardButton("↩️ Отмена", callback_data=f"can_rej_{signal_id}"),
-                ],
-            ]
-            await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(keyboard))
-
-        elif data.startswith("rr_"):
-            parts = data.split("_", 2)
-            signal_id = int(parts[1])
-            reason = parts[2]
-
-            reason_labels = {
-                "weak_setup": "📊 Слабый сетап",
-                "bad_rr": "↕️ Плохой R:R",
-                "wrong_dir": "🔄 Не то направление",
-                "news": "📰 Новости",
-                "in_position": "💰 Уже в позиции",
-                "intuition": "🤷 Интуиция",
-                "none": "⚡ Без причины",
-            }
-            reason_label = reason_labels.get(reason, reason)
-
-            try:
-                async with httpx.AsyncClient() as client:
-                    response = await client.post(
-                        f"{self.api_base_url}/api/v1/signals/{signal_id}/reject",
-                        json={
-                            "reject_reason": reason,
-                            "telegram_user_id": user_id,
-                            "telegram_username": username,
-                        },
-                    )
-                    result = response.json()
-
-                if result.get("success"):
-                    await query.edit_message_text(
-                        f"❌ Signal #{signal_id} rejected by @{username}\n"
-                        f"Причина: {reason_label}"
-                    )
-                else:
-                    await query.edit_message_text(
-                        f"❌ Failed: {result.get('message', 'Unknown error')}"
-                    )
-
-            except Exception as e:
-                await query.edit_message_text(f"❌ Error: {e}")
-
-        elif data.startswith("can_rej_"):
-            signal_id = int(data.split("_")[2])
-            keyboard = [
-                [
-                    InlineKeyboardButton("✅ Approve", callback_data=f"approve_{signal_id}"),
-                    InlineKeyboardButton("❌ Reject", callback_data=f"reject_{signal_id}"),
-                ]
-            ]
-            await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(keyboard))
-
-        elif data.startswith("close_"):
+        if data.startswith("close_"):
             trade_id = int(data.split("_")[1])
 
             # Present close reason keyboard (TASK-2.3)
@@ -1334,7 +1145,7 @@ class TradingTelegramBot:
                 await query.edit_message_text(f"❌ Error: {e}")
 
         elif data.startswith("set:"):
-            # Settings callback: set:risk_pct:1, set:llm_enabled:true, etc.
+            # Settings callback: set:risk_pct:1
             parts = data.split(":", 2)
             setting_key = parts[1]
             setting_val = parts[2]
@@ -1348,123 +1159,6 @@ class TradingTelegramBot:
 
     # Notification methods
 
-    async def notify_signal(self, signal_data: dict):
-        """Send signal notification with LLM grading and analysis."""
-        # Filter out signals below dynamic confidence threshold and min grade (TASK-5.5)
-        min_conf_str = self._get_setting("min_conf", os.getenv("MIN_CONFIDENCE", "77.8"))
-        try:
-            min_conf = float(min_conf_str)
-        except ValueError:
-            min_conf = 77.8
-
-        confidence = float(signal_data.get("confidence", 0.0))
-        if confidence < min_conf:
-            logger.info(
-                "Skipping signal notification below confidence threshold",
-                signal_id=signal_data.get("signal_id"),
-                confidence=confidence,
-                min_confidence=min_conf,
-            )
-            return
-
-        min_grade = self._get_setting("min_grade", "A+B")
-        sig_grade = signal_data.get("llm_grade")
-        if min_grade == "A only" and sig_grade and sig_grade != "A":
-            logger.info("Skipping signal: grade below A-only filter", signal_id=signal_data.get("signal_id"), grade=sig_grade)
-            return
-
-        if not self.chat_id:
-            self._load_chat_id_from_redis()
-
-        if not self.application or not self.chat_id:
-            logger.warning("Cannot notify signal: no chat_id registered yet", signal_id=signal_data.get("signal_id"))
-            return
-
-        direction_emoji = "🟢" if signal_data["direction"] == "long" else "🔴"
-        grade = signal_data.get("llm_grade")
-        llm_analysis = signal_data.get("llm_analysis") or {}
-        bypassed = signal_data.get("llm_bypassed", False)
-
-        grade_badges = {
-            "A": "🟢 Grade A (Сильный сетап)",
-            "B": "🟡 Grade B (Умеренный сетап)",
-            "C": "🔴 Grade C (Слабый/рискованный)",
-        }
-
-        header = f"🚨 New Signal #{signal_data['signal_id']}"
-        if grade and grade in grade_badges:
-            score = llm_analysis.get("quality_score")
-            rec = llm_analysis.get("recommendation", "")
-            score_str = f" | Скор: {score}/10 [{rec}]" if score else ""
-            header += f"\n🏆 {grade_badges[grade]}{score_str}"
-        elif bypassed:
-            header += "\n⚠️ LLM offline / timeout — Raw Signal"
-
-        text = (
-            f"{header}\n\n"
-            f"{direction_emoji} {signal_data['symbol']} | {signal_data['direction'].upper()}\n"
-            f"Confidence: {signal_data['confidence']:.1f}%\n\n"
-            f"Entry: ${signal_data['entry_price']:,.4f}\n"
-            f"SL: ${signal_data['stop_loss']:,.4f}\n"
-            f"TP: ${signal_data['take_profit']:,.4f}\n"
-            f"R:R = 1:{signal_data['risk_reward_ratio']:.1f}\n"
-        )
-
-        if signal_data.get("higher_tf_trend"):
-            text += f"Higher TF: {signal_data['higher_tf_trend']}\n"
-
-        if signal_data.get("funding_rate") is not None:
-            text += f"Funding: {signal_data['funding_rate']:.4%}\n"
-
-        trader_prob = signal_data.get("trader_approval_prob")
-        if trader_prob is not None:
-            text += f"🎯 Одобрение трейдера: {trader_prob * 100:.0f}%\n"
-
-        if llm_analysis and not bypassed:
-            reasoning = llm_analysis.get("reasoning")
-            risks = llm_analysis.get("risks", [])
-            tags = llm_analysis.get("tags", [])
-            adj_sl = llm_analysis.get("adjusted_sl")
-            adj_tp = llm_analysis.get("adjusted_tp")
-
-            text += "\n🧠 Анализ LLM (Qwen 3.5):\n"
-            if reasoning:
-                text += f"💬 {reasoning}\n"
-            if risks:
-                text += f"⚠️ Риски: {'; '.join(risks[:2])}\n"
-            if adj_sl or adj_tp:
-                adj_text = []
-                if adj_sl:
-                    adj_text.append(f"SL: ${adj_sl:,.4f}")
-                if adj_tp:
-                    adj_text.append(f"TP: ${adj_tp:,.4f}")
-                text += f"💡 Коррекция: {', '.join(adj_text)}\n"
-            if tags:
-                text += f"🏷️ {' '.join(f'#{t}' for t in tags[:4])}\n"
-
-        keyboard = [
-            [
-                InlineKeyboardButton(
-                    "✅ Approve",
-                    callback_data=f"approve_{signal_data['signal_id']}"
-                ),
-                InlineKeyboardButton(
-                    "❌ Reject",
-                    callback_data=f"reject_{signal_data['signal_id']}"
-                ),
-            ]
-        ]
-        reply_markup = InlineKeyboardMarkup(keyboard)
-
-        try:
-            await self.application.bot.send_message(
-                chat_id=self.chat_id,
-                text=text,
-                reply_markup=reply_markup,
-            )
-        except Exception as e:
-            logger.error("Failed to send notification", error=str(e))
-
     async def notify_trade_executed(self, trade_data: dict):
         """Notify about executed trade."""
         if not self.chat_id:
@@ -1474,14 +1168,34 @@ class TradingTelegramBot:
             logger.warning("Cannot notify trade executed: no chat_id registered yet", trade_id=trade_data.get("trade_id"))
             return
 
+        direction_emoji = "🟢" if trade_data["direction"] == "long" else "🔴"
         text = (
-            f"✅ Trade Executed\n\n"
+            f"{direction_emoji} Открыта сделка #{trade_data.get('trade_id')} (сигнал #{trade_data.get('signal_id')})\n\n"
             f"Symbol: {trade_data['symbol']}\n"
             f"Direction: {trade_data['direction'].upper()}\n"
-            f"Entry: ${trade_data['entry_price']:,.2f}\n"
+            f"Entry: ${trade_data['entry_price']:,.4f}\n"
+            f"SL: ${trade_data['stop_loss_price']:,.4f}\n"
+            f"TP: ${trade_data['take_profit_price']:,.4f}\n"
             f"Size: {trade_data['entry_quantity']:.6f}\n"
-            f"Leverage: {trade_data['leverage']}x"
+            f"Leverage: {trade_data['leverage']}x\n"
         )
+
+        # Why it was picked (selector audit stored on the signal row)
+        try:
+            with get_db() as db:
+                sig = db.query(TradeSignal).filter(TradeSignal.id == trade_data.get("signal_id")).first()
+                if sig:
+                    text += f"\nConfidence: {sig.confidence_score or 0:.1f}% | R:R 1:{sig.risk_reward_ratio or 0:.1f}\n"
+                    score = f"{sig.selector_score:.2f}" if sig.selector_score is not None else "n/a"
+                    text += (
+                        f"Selector: {sig.selector_model_version or 'n/a'} (score {score}, "
+                        f"source {sig.decision_source or 'n/a'})\n"
+                    )
+                    news_status = (sig.news_features or {}).get("status")
+                    if news_status == "unavailable":
+                        text += "News: unavailable\n"
+        except Exception as e:
+            logger.warning("Could not load selector details for notification", error=str(e))
 
         try:
             await self.application.bot.send_message(
