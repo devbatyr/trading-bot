@@ -12,12 +12,22 @@ from shared.models import (
     MarketContext,
     TraderAction,
 )
+from shared.config import get_config
 from shared.logger import get_logger
 from api_gateway.deps import DBDep
-from api_gateway.mq import publish_signal_approved, publish_signal_rejected, publish_trigger_scan
+from api_gateway.mq import publish_signal_selected_manual, publish_signal_rejected, publish_trigger_scan
 
 router = APIRouter()
 logger = get_logger(__name__)
+
+
+def _require_manual_override() -> None:
+    """Approve/reject are an emergency path: refuse unless MANUAL_OVERRIDE_ENABLED=true."""
+    if not get_config().manual_override_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="Manual override is disabled (set MANUAL_OVERRIDE_ENABLED=true)",
+        )
 
 
 class ApproveSignalRequest(BaseModel):
@@ -168,7 +178,8 @@ async def approve_signal(
     db: DBDep,
     request: Optional[ApproveSignalRequest] = None,
 ):
-    """Approve a signal and trigger trade execution."""
+    """Emergency manual approve: trigger execution (decision_source=manual_override)."""
+    _require_manual_override()
     signal = db.query(TradeSignal).filter(TradeSignal.id == signal_id).first()
 
     if not signal:
@@ -196,6 +207,7 @@ async def approve_signal(
     signal.status = SignalStatus.APPROVED.value
     signal.approved_at = now
     signal.reaction_time_seconds = reaction_time
+    signal.decision_source = "manual_override"
 
     # Record TraderAction audit
     market_snapshot = {
@@ -220,11 +232,10 @@ async def approve_signal(
     db.commit()
 
     # Publish event to RabbitMQ
-    await publish_signal_approved(
+    await publish_signal_selected_manual(
         signal_id=signal_id,
-        telegram_user_id=user_id,
-        telegram_username=username,
-        reaction_time_seconds=reaction_time,
+        symbol=signal.symbol,
+        direction=signal.direction,
     )
 
     logger.info("Signal approved", signal_id=signal_id, user_id=user_id, reaction_time=reaction_time)
@@ -242,7 +253,8 @@ async def reject_signal(
     db: DBDep,
     request: Optional[RejectSignalRequest] = None,
 ):
-    """Reject a signal with reason and audit trail."""
+    """Emergency manual reject with reason and audit trail (decision_source=manual_override)."""
+    _require_manual_override()
     signal = db.query(TradeSignal).filter(TradeSignal.id == signal_id).first()
 
     if not signal:
@@ -272,6 +284,7 @@ async def reject_signal(
     signal.rejected_at = now
     signal.reject_reason = reject_reason
     signal.reaction_time_seconds = reaction_time
+    signal.decision_source = "manual_override"
 
     # Record TraderAction audit
     market_snapshot = {

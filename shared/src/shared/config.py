@@ -66,6 +66,9 @@ class Config(BaseSettings):
     # Base URL for services to reach the API Gateway (e.g. telegram-bot)
     api_base_url: str = "http://localhost:8000"
 
+    # Emergency manual approve/reject through api-gateway (403 unless enabled)
+    manual_override_enabled: bool = False
+
     # Logging
     log_level: str = "INFO"
     json_logs: bool = False

@@ -3,11 +3,11 @@
 import asyncio
 from typing import Optional
 
-from shared.events import SignalApprovedEvent, SignalRejectedEvent, TriggerScanEvent, ClosePositionRequest, ModeChangedEvent
+from shared.events import SignalSelectedEvent, SignalRejectedEvent, TriggerScanEvent, ClosePositionRequest, ModeChangedEvent
 from shared.logger import get_logger
 from shared.mq import RabbitMQClient
 from shared.mq.constants import (
-    ROUTING_KEY_SIGNAL_APPROVED,
+    ROUTING_KEY_SIGNAL_SELECTED,
     ROUTING_KEY_SIGNAL_REJECTED,
     ROUTING_KEY_TRIGGER_SCAN,
     ROUTING_KEY_POSITION_CLOSE,
@@ -30,22 +30,22 @@ async def get_mq_client() -> RabbitMQClient:
     return _mq_client
 
 
-async def publish_signal_approved(
+async def publish_signal_selected_manual(
     signal_id: int,
-    telegram_user_id: Optional[int] = None,
-    telegram_username: Optional[str] = None,
-    reaction_time_seconds: Optional[int] = None,
+    symbol: str,
+    direction: str,
 ) -> None:
-    """Publish signal approved event with audit metadata."""
+    """Publish signal.selected with decision_source=manual_override (emergency manual approve)."""
     client = await get_mq_client()
-    event = SignalApprovedEvent(
+    event = SignalSelectedEvent(
         signal_id=signal_id,
-        telegram_user_id=telegram_user_id,
-        telegram_username=telegram_username,
-        reaction_time_seconds=reaction_time_seconds,
+        symbol=symbol,
+        direction=direction,
+        selector_model_version="manual",
+        decision_source="manual_override",
     )
-    await client.publish(ROUTING_KEY_SIGNAL_APPROVED, event)
-    logger.info("Published signal approved", signal_id=signal_id, user_id=telegram_user_id)
+    await client.publish(ROUTING_KEY_SIGNAL_SELECTED, event)
+    logger.info("Published manual-override signal selection", signal_id=signal_id)
 
 
 async def publish_signal_rejected(
@@ -59,6 +59,7 @@ async def publish_signal_rejected(
     client = await get_mq_client()
     event = SignalRejectedEvent(
         signal_id=signal_id,
+        rejected_by="manual_override",
         reject_reason=reject_reason,
         telegram_user_id=telegram_user_id,
         telegram_username=telegram_username,
