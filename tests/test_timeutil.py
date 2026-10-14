@@ -50,3 +50,26 @@ def test_analytics_chart_accepts_mixed_aware_and_naive():
     outcomes = [{"symbol": "ETHUSDT", "pnl_pct": -0.5, "outcome": "sl_hit", "resolved_at": datetime.utcnow()},
                 {"symbol": "SOLUSDT", "pnl_pct": 0.5, "outcome": "tp_hit"}]
     assert generate_analytics_chart(trades, outcomes)
+
+
+def test_engine_forces_utc_session_on_postgres_only(monkeypatch):
+    import shared.database as database
+    from shared.config import get_config
+
+    captured = {}
+
+    def fake_create_engine(url, **kwargs):
+        captured["url"], captured["args"] = url, kwargs.get("connect_args")
+        return object()
+
+    monkeypatch.setattr(database, "create_engine", fake_create_engine)
+    monkeypatch.setattr(database, "_engine", None)
+    monkeypatch.setattr(get_config(), "database_url", "postgresql://u:p@h/db")
+    database.get_engine()
+    assert captured["url"].startswith("postgresql+psycopg2://")
+    assert captured["args"] == {"options": "-c timezone=UTC"}
+
+    monkeypatch.setattr(database, "_engine", None)
+    monkeypatch.setattr(get_config(), "database_url", "sqlite:///x.db")
+    database.get_engine()
+    assert "options" not in captured["args"]

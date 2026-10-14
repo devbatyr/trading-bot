@@ -36,6 +36,11 @@ def get_engine() -> object:
                 "timeout": 30,
             }
 
+        # Postgres: session in UTC so comparisons of naive UTC parameters with timestamptz columns are
+        # independent of the server's default timezone (convention: naive UTC in Python, timestamptz in DB)
+        if db_url.startswith("postgresql"):
+            connect_args = {"options": "-c timezone=UTC"}
+
         _engine = create_engine(
             db_url,
             echo=False,

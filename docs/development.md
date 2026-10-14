@@ -140,6 +140,10 @@ alembic upgrade head
 7. Настройте параметры бота: `/settings` (инлайн-кнопки риска 1/2/3%).
 8. Остановить открытие новых сделок: `/pause`, вернуть: `/resume`.
 
+## Конвенция времени
+
+В Python — naive UTC (`datetime.utcnow()`), в БД — `timestamptz`, сессия БД принудительно в UTC (`shared.database`); значения из БД перед арифметикой пропускать через `shared.timeutil.to_naive_utc`.
+
 ## Тесты
 
 ```bash
