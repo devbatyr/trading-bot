@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from shared.database import get_db
 from shared.feedback import FeedbackLoopService
 from shared.logger import get_logger
-from shared.models import CalibrationLog, TraderAction, TradeSignal
+from shared.models import CalibrationLog, TradeSignal
 
 logger = get_logger(__name__)
 
@@ -55,55 +55,6 @@ async def backfill_feedback_quadrants():
         return {"status": "success", "backfilled_count": count}
     except Exception as e:
         logger.error("Backfill failed", error=str(e))
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.get("/preference")
-async def get_preference_status():
-    """Get trader preference learning dataset and model status (TASK-4.1)."""
-    try:
-        with get_db() as db:
-            approved = (
-                db.query(TraderAction)
-                .filter(TraderAction.action_type == "signal_approved")
-                .count()
-            )
-            rejected = (
-                db.query(TraderAction)
-                .filter(TraderAction.action_type == "signal_rejected")
-                .count()
-            )
-            total = approved + rejected
-
-            approval_rate = (approved / total * 100.0) if total > 0 else 0.0
-
-            return {
-                "samples_count": total,
-                "approved_count": approved,
-                "rejected_count": rejected,
-                "approval_rate_pct": round(approval_rate, 1),
-                "min_required_samples_for_full_training": 200,
-                "is_warmup": total < 200,
-                "target_metric": "ROC-AUC > 0.70",
-                "features_monitored": [
-                    "technical_score",
-                    "confidence_score",
-                    "risk_reward_ratio",
-                    "direction",
-                    "higher_tf_trend",
-                    "confluence_count",
-                    "funding_rate",
-                    "btc_correlation",
-                    "hour_of_day",
-                    "day_of_week",
-                    "open_positions_count",
-                    "daily_pnl",
-                    "loss_streak",
-                    "symbol_approval_rate",
-                ],
-            }
-    except Exception as e:
-        logger.error("Failed to fetch preference status", error=str(e))
         raise HTTPException(status_code=500, detail=str(e))
 
 

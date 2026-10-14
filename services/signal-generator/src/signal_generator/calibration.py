@@ -1,9 +1,12 @@
 """Dynamic self-calibration engine for thresholds and scoring weights (TASK-4.3).
 
-Periodically evaluates win rate, false positives, and trader actions to adjust:
+Periodically evaluates realized signal outcomes (TP/SL hits, premature stop-outs) to adjust:
 - min_confidence (within bounds [70.0, 90.0])
 - base_sl_multiplier (within bounds [1.2, 2.5])
-- category weights in WeightedScoringEngine
+
+Trader actions are not an input: the loop is driven by outcomes only. Category weights of
+WeightedScoringEngine are no longer calibrated here (they were derived from the removed
+trader-preference model) and stay at their configured values.
 
 Safety constraint: No single parameter may change by more than +/- 15% per run.
 All adjustments are audited in the calibration_logs table.
@@ -23,11 +26,9 @@ from shared.models import (
     SignalOutcome,
     SignalOutcomeStatus,
     TradeSignal,
-    TraderAction,
 )
 from signal_generator.config import service_config
 from signal_generator.indicators.volatility import VolatilityAnalyzer
-from signal_generator.ml.preference_model import get_preference_model
 from signal_generator.scoring import WeightedScoringEngine
 
 logger = get_logger(__name__)
@@ -101,13 +102,6 @@ class AutoCalibrator:
             winrate = (tp_hits / decisive_trades * 100.0) if decisive_trades > 0 else 50.0
             premature_rate = (premature_sl_count / sl_hits * 100.0) if sl_hits > 0 else 0.0
 
-            # Trader actions count
-            actions_count = (
-                db.query(TraderAction)
-                .filter(TraderAction.created_at >= since)
-                .count()
-            )
-
             return {
                 "evaluation_window_days": days,
                 "total_outcomes": total_signals,
@@ -116,7 +110,6 @@ class AutoCalibrator:
                 "neutral_count": neutrals,
                 "winrate": round(winrate, 1),
                 "premature_sl_rate": round(premature_rate, 1),
-                "recent_actions_count": actions_count,
             }
 
     def run_calibration(self, auto: bool = True) -> list[dict[str, Any]]:
@@ -204,60 +197,6 @@ class AutoCalibrator:
                     "change_pct": sl_change_pct,
                     "reason": sl_reason,
                 })
-
-            # 3. Calibrate Category Weights using ML Feature Importances
-            pref_model = get_preference_model()
-            importances = pref_model.get_feature_importances()
-            current_weights = WeightedScoringEngine.get_weights()
-
-            # Map features to categories
-            cat_importance_scores = {
-                "trend": importances.get("higher_tf_trend", 0.1) + importances.get("direction", 0.1),
-                "momentum": importances.get("confidence_score", 0.1) + importances.get("technical_score", 0.1),
-                "volatility": importances.get("risk_reward_ratio", 0.1) + importances.get("confluence_count", 0.1),
-                "volume": importances.get("open_positions_count", 0.05) + importances.get("daily_pnl", 0.05),
-                "microstructure": importances.get("funding_rate", 0.05) + importances.get("btc_correlation", 0.05),
-            }
-
-            total_cat_imp = sum(cat_importance_scores.values()) or 1.0
-            target_weights = {
-                cat: round(score / total_cat_imp, 4)
-                for cat, score in cat_importance_scores.items()
-            }
-
-            new_weights = {}
-            for cat, old_w in current_weights.items():
-                target_w = target_weights.get(cat, old_w)
-                new_w, w_change_pct = safe_step(old_w, target_w, MAX_CHANGE_PCT)
-                new_weights[cat] = new_w
-
-                if abs(new_w - old_w) >= 0.01:
-                    log_entry = CalibrationLog(
-                        parameter_name=f"weight_{cat}",
-                        old_value=old_w,
-                        new_value=new_w,
-                        change_pct=w_change_pct,
-                        reason=f"Calibrated {cat} weight based on ML feature utility.",
-                        auto_calibrated=auto,
-                        metrics_snapshot={"importance": target_weights.get(cat)},
-                    )
-                    db.add(log_entry)
-                    logs_created.append({
-                        "parameter": f"weight_{cat}",
-                        "old_value": old_w,
-                        "new_value": new_w,
-                        "change_pct": w_change_pct,
-                        "reason": f"Adjusted {cat} weight.",
-                    })
-
-            # Re-normalize and set
-            WeightedScoringEngine.set_weights(
-                trend=new_weights.get("trend", 0.30),
-                momentum=new_weights.get("momentum", 0.25),
-                volatility=new_weights.get("volatility", 0.15),
-                volume=new_weights.get("volume", 0.15),
-                microstructure=new_weights.get("microstructure", 0.15),
-            )
 
             db.commit()
 

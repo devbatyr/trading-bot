@@ -72,17 +72,17 @@ class SignalScheduler:
             replace_existing=True,
         )
 
-        # Weekly dynamic self-calibration and ML preference model retrain (TASK-4.1, TASK-4.3)
+        # Weekly dynamic self-calibration from signal outcomes (TASK-4.3)
         self.scheduler.add_job(
-            self._calibration_and_ml_job,
+            self._calibration_job,
             trigger=CronTrigger(
                 day_of_week="sun",
                 hour=23,
                 minute=0,
                 timezone=self.config.trading_timezone,
             ),
-            id="calibration_ml_job",
-            name="Dynamic Calibration and ML Retrain",
+            id="calibration_job",
+            name="Dynamic Calibration",
             replace_existing=True,
         )
 
@@ -173,29 +173,17 @@ class SignalScheduler:
         except Exception as e:
             logger.error("Failed to send morning briefing", error=str(e))
 
-    async def _calibration_and_ml_job(self) -> None:
-        """Run periodic auto-calibration and ML model update (TASK-4.1, TASK-4.3)."""
-        logger.info("Running scheduled auto-calibration and ML update")
+    async def _calibration_job(self) -> None:
+        """Run periodic outcome-based auto-calibration (TASK-4.3)."""
+        logger.info("Running scheduled auto-calibration")
         try:
-            from signal_generator.ml.preference_model import get_preference_model
             from signal_generator.calibration import get_calibrator
 
-            # 1. Retrain preference model
-            pref_model = get_preference_model()
-            metrics = pref_model.train()
-            logger.info(
-                "Preference model retrained",
-                samples=metrics.samples_count,
-                roc_auc=metrics.roc_auc,
-                is_warmup=metrics.is_warmup,
-            )
-
-            # 2. Run auto-calibrator within safe corridor
             calibrator = get_calibrator()
             adjustments = calibrator.run_calibration(auto=True)
             logger.info("Auto-calibration cycle finished", adjustments=len(adjustments))
         except Exception as e:
-            logger.error("Periodic calibration and ML job failed", error=str(e))
+            logger.error("Periodic calibration job failed", error=str(e))
 
     def start(self) -> None:
         """Start the scheduler."""

@@ -41,7 +41,6 @@ from signal_generator.indicators.candlesticks import (
 from signal_generator.filters.correlation import DirectionalBTCCorrelation
 from signal_generator.filters.liquidation import LiquidationAnalyzer
 from signal_generator.filters.session_filter import SessionLiquidityFilter
-from signal_generator.ml.preference_model import get_preference_model
 
 logger = get_logger(__name__)
 
@@ -77,7 +76,6 @@ class AnalysisResult:
     candlestick_patterns: Optional[list[str]] = None
     volatility_metrics: Optional[dict] = None
     direction_factors: Optional[dict] = None
-    trader_approval_prob: Optional[float] = None
 
 
 class MarketScanner:
@@ -382,21 +380,6 @@ class MarketScanner:
                 else None
             )
 
-            # Predict trader approval probability (TASK-4.1)
-            pref_model = get_preference_model()
-            trader_prob = pref_model.predict_approval_probability(
-                signal_data={
-                    "technical_score": scoring_res.total_score,
-                    "confidence_score": confidence,
-                    "risk_reward_ratio": rr_ratio,
-                    "direction": direction,
-                    "higher_tf_trend": higher_tf,
-                    "funding_rate": float(funding_rate) if funding_rate is not None else 0.0,
-                    "btc_correlation_at_signal": btc_corr_label,
-                    "confluences": scoring_res.confluences,
-                }
-            )
-
             return AnalysisResult(
                 symbol=symbol,
                 direction=direction,
@@ -430,7 +413,6 @@ class MarketScanner:
                     "sl_multiplier": vol_metrics.sl_multiplier,
                 },
                 direction_factors=dir_res.factors,
-                trader_approval_prob=round(trader_prob, 3),
             )
 
         except Exception as e:
@@ -740,7 +722,6 @@ class MarketScanner:
                         "patterns": result.candlestick_patterns or [],
                         "direction_factors": result.direction_factors or {},
                         "volatility_metrics": result.volatility_metrics or {},
-                        "trader_approval_prob": result.trader_approval_prob,
                     },
                     ai_reasoning=result.reasoning,
                     indicators=result.indicators,
