@@ -11,7 +11,7 @@
       "collapsed": false,
       "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
       "id": 1,
-      "title": "LLM Filter Inference Stats & Fallback Rate",
+      "title": "News Filter: Processing & Bypass Rate",
       "type": "row"
     },
     {
@@ -46,13 +46,13 @@
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "editorMode": "code",
-          "expr": "sum(trading_llm_fallback_total) or vector(0)",
-          "legendFormat": "Fallbacks Total",
+          "expr": "sum(trading_news_bypassed_total) or vector(0)",
+          "legendFormat": "Bypassed Total",
           "range": true,
           "refId": "A"
         }
       ],
-      "title": "Total Fallbacks / Bypasses",
+      "title": "Total Bypassed (no news features)",
       "type": "stat"
     },
     {
@@ -76,13 +76,13 @@
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "editorMode": "code",
-          "expr": "rate(trading_llm_request_duration_seconds_sum[5m]) / rate(trading_llm_request_duration_seconds_count[5m])",
-          "legendFormat": "Avg Inference Time (s)",
+          "expr": "rate(trading_news_filter_duration_seconds_sum[5m]) / rate(trading_news_filter_duration_seconds_count[5m])",
+          "legendFormat": "Avg Processing Time (s)",
           "range": true,
           "refId": "A"
         }
       ],
-      "title": "Ollama LLM Request Latency (Seconds)",
+      "title": "News Filter Processing Time (Seconds)",
       "type": "timeseries"
     },
     {
@@ -102,23 +102,23 @@
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "editorMode": "code",
-          "expr": "sum by (reason) (increase(trading_llm_fallback_total[1h]))",
+          "expr": "sum by (reason) (increase(trading_news_bypassed_total[1h]))",
           "legendFormat": "{{reason}}",
           "range": true,
           "refId": "A"
         }
       ],
-      "title": "LLM Fallback / Bypass Frequency by Reason",
+      "title": "Bypass Frequency by Reason",
       "type": "timeseries"
     }
   ],
   "refresh": "10s",
   "schemaVersion": 39,
-  "tags": ["trading", "llm", "ai"],
+  "tags": ["trading", "news", "filter"],
   "time": { "from": "now-6h", "to": "now" },
   "timepicker": {},
   "timezone": "browser",
-  "title": "Trading Platform - LLM Filter Stats",
-  "uid": "llm-filter-stats",
+  "title": "Trading Platform - News Filter",
+  "uid": "news-filter",
   "version": 1
 }

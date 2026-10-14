@@ -56,13 +56,13 @@
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "editorMode": "code",
-          "expr": "sum by (grade) (trading_signals_total{grade!=\"\"})",
-          "legendFormat": "Grade {{grade}}",
+          "expr": "sum by (direction) (trading_signals_total)",
+          "legendFormat": "{{direction}}",
           "range": true,
           "refId": "A"
         }
       ],
-      "title": "Signal Quality Breakdown by Grade (A / B / C)",
+      "title": "Signals Breakdown by Direction",
       "type": "piechart"
     },
     {
