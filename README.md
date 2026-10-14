@@ -20,7 +20,7 @@
 │         │                    │                                          │ signal.raw                   │
 │         │                    │                               ┌──────────▼──────────┐                   │
 │         │                    │                               │     news-filter     │                   │
-│         │                    │                               │ (сквозной, Фаза 0)  │                   │
+│         │                    │                               │ (Nimble, Фаза 1)    │                   │
 │         │                    │                               └──────────┬──────────┘                   │
 │         │                    │                                          │ signal.scored                │
 │         │                    │                               ┌──────────▼──────────┐                   │
@@ -58,8 +58,9 @@
 
 > Человек не принимает решений по сделкам (см. `ROADMAP.md`): `scanner → news-filter → selector → order-executor`.
 > Telegram — лента уведомлений и аварийные команды (`/pause`, `/resume`, `/close`). Риск-менеджер в `order-executor`
-> остаётся последним фильтром. Сервис `news-filter` пока сквозной (`news_features={"status": "unavailable"}`,
-> `news_bypassed=true`), `selector` — заглушка (`selector_model_version="stub"`, выбирает всех); реальные модели — Фазы 1 и 3.
+> остаётся последним фильтром. `news-filter` спрашивает Nimble о новостях (`news_features`, флаг `news_block`; при недоступности
+> модели — `{"status":"unavailable"}` и `news_bypassed=true`), `selector` — заглушка (`selector_model_version="stub"`): выбирает всех,
+> кроме `news_block`; ранкер — Фаза 3.
 
 ---
 
@@ -69,8 +70,8 @@
 |--------|----------|--------------|-----------------|
 | `api-gateway` | REST API, управление сессиями, запуск бэктестов (`/stats/backtest`), прокси сигналов | `8000` | `8000` (`/metrics`) |
 | `signal-generator` | Сканер рынка (Top-30 USDT), мульти-факторный scoring, свечные паттерны, автокалибровка порогов по исходам сигналов | — | `8011` |
-| `news-filter` | Новостные признаки сигналов (`signal.raw` → `signal.scored`). Пока сквозной: `news_features={"status":"unavailable"}`, `news_bypassed=true`; модель — Фаза 1 | — | `8015` |
-| `selector` | Выбор сигналов для исполнения (`signal.scored` → `signal.selected`). Пока заглушка: выбирает всех (`decision_source=auto`, `selector_model_version=stub`) | — | `8016` |
+| `news-filter` | Новостные признаки сигналов (`signal.raw` → `signal.scored`): типизированные вопросы к Nimble, `news_features`, `news_block`; без модели — bypass | — | `8015` |
+| `selector` | Выбор сигналов для исполнения (`signal.scored` → `signal.selected`). Пока заглушка: выбирает всех, кроме `news_block` (`decision_source=auto`, `selector_model_version=stub`) | — | `8016` |
 | `order-executor` | Умное исполнение ордеров (Partial TP 1:1/1:2, Breakeven SL, Trailing Stop ATR, Time-based exit), портфельный риск-менеджер (лимиты, корреляция, DD) | — | `8012` |
 | `signal-tracker` | Трекинг сигналов (TP/SL/Neutral), матрица исходов (True Positive, False Positive, Missed, Correct Rejection) | — | `8013` |
 | `telegram-bot` | Telegram: уведомления («Открыта сделка», итоги разметки, брифинг), аварийные `/pause` `/resume` `/close`, аналитика и графики matplotlib. Кнопок Approve/Reject нет | — | `8014` |
@@ -119,8 +120,8 @@
 ### 3. Автоматический выбор сигналов (news-filter → selector)
 Человек не принимает решений по сделкам (см. `ROADMAP.md`). Кандидат скана проходит цепочку
 `signal.raw → news-filter → signal.scored → selector → signal.selected → order-executor`, а `risk_manager` остаётся последним фильтром.
-- **news-filter** — новостные признаки (`news_features`). В Фазе 0 сквозной; генеративный LLM-анализ и грейды A/B/C удалены.
-- **selector** — выбор кандидатов и ранжирование. В Фазе 0 заглушка «выбрать всех»; ранкер на исходах — Фаза 3.
+- **news-filter** — вероятности по новостному фону от decision-модели Nimble (`news_features`, `news_block` при p(adverse_event) ≥ 0.70). Модель недоступна — bypass и позиция ×0.5. Генеративный LLM-анализ и грейды A/B/C удалены.
+- **selector** — выбор кандидатов. Пока заглушка «выбрать всех, кроме news_block»; ранкер на исходах — Фаза 3.
 - **Аварийный ручной путь:** `POST /api/v1/signals/{id}/approve|reject` работает только при `MANUAL_OVERRIDE_ENABLED=true` (иначе `403`) и пишет `decision_source="manual_override"`.
 
 ### 4. Встроенный движок бэктестинга (Backtest Engine)
@@ -289,7 +290,7 @@ trading-bot/
 │   ├── api-gateway/             # FastAPI REST шлюз + движок бэктестинга
 │   │   └── src/api_gateway/backtest/  # Engine бэктестера
 │   ├── signal-generator/        # Сканер рынка, скоринг, свечные паттерны, Auto-Calibration по исходам
-│   ├── news-filter/             # Новостные признаки (сквозной в Фазе 0; источники CryptoPanic, Fear&Greed в enrichment.py)
+│   ├── news-filter/             # Новостные признаки (Nimble: вопросы по новостям; источники CryptoPanic, Fear&Greed, Binance в enrichment.py)
 │   ├── selector/                # Выбор сигналов (заглушка в Фазе 0)
 │   ├── order-executor/          # Исполнение ордеров, Smart Position Manager (TP1/TP2/Trailing/Time-exit), Risk Manager
 │   ├── signal-tracker/          # Резолюция сигналов, Outcome Decision Matrix (TP/FP/Missed)

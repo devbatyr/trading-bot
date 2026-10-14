@@ -148,6 +148,16 @@ alembic upgrade head
 
 В Python — naive UTC (`datetime.utcnow()`), в БД — `timestamptz`, сессия БД принудительно в UTC (`shared.database`); значения из БД перед арифметикой пропускать через `shared.timeutil.to_naive_utc`.
 
+## News-filter и Nimble
+
+Настройки: `NIMBLE_URL`, `NIMBLE_MODEL`, `NIMBLE_TIMEOUT_SECONDS`, `NIMBLE_CACHE_TTL_SECONDS`, `NEWS_ADVERSE_BLOCK_THRESHOLD`, `NEWS_BYPASS_SIZE_FACTOR`, `CRYPTOPANIC_API_KEY`. Подробности и статус контракта — `docs/news-filter.md`.
+
+Без настоящего Nimble: `python tests/fake_nimble.py --port 11434` (keyword-фейк) или e2e-оверлей `docker compose -f docker-compose.yml -f tests/e2e/docker-compose.fake-nimble.yml up -d` (`FAKE_HACK_ASSETS=ETH,SOL` — «хак» в новостях этих активов). Проверка модели: `python scripts/validate_nimble.py --url http://llm-server:11434 --bench 60`.
+
+## Сборка образов
+
+Зависимости закреплены в `shared/requirements.txt` и `services/*/requirements.txt` (`uv pip compile --python-version 3.12 --python-platform linux`). Слой с зависимостями кэшируется и меняется только вместе с requirements. На медленном канале собирайте образы по одному: `COMPOSE_PARALLEL_LIMIT=1 docker compose build`.
+
 ## Тесты
 
 ```bash

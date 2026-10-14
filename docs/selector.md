@@ -2,7 +2,7 @@
 
 Выбирает, какие из оценённых кандидатов уходят на исполнение. Решение принимает сервис, а не человек.
 
-> **Статус (Фаза 0): заглушка.** Нет модели, нет ранжирования: выбираются все кандидаты. Настоящий селектор
+> **Статус: заглушка.** Нет модели и ранжирования: выбираются все кандидаты, кроме отсечённых новостным фильтром (`news_block`); при `news_bypassed` размер позиции уменьшается. Настоящий селектор
 > (буферизация по `scan_id`, бейзлайны B0–B3, LightGBM) — Фаза 3 в `ROADMAP.md`.
 
 ---
@@ -45,7 +45,9 @@ signal.scored  ──►  selector  ──►  signal.selected  ──►  order
 | `decision_source` | `auto` |
 | `selector_model_version` | `stub` |
 | `selector_score`, `selector_rank` | `null` |
-| `size_factor` | `1.0` |
+| `size_factor` | `1.0`; `NEWS_BYPASS_SIZE_FACTOR` (0.5), если `news_bypassed=true` |
+
+`news_block=true` → сигнал `REJECTED` (`news_block: p(adverse_event)=…`), публикуется `signal.rejected` с `rejected_by="news_block"`, `signal.selected` не публикуется. `order-executor` применяет `size_factor` после риск-менеджера (зажат до ≤ 1, итоговый риск не превышает `risk_per_trade`).
 
 Команда Telegram `/selector` показывает статус «stub».
 

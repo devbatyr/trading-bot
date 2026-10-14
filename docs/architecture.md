@@ -18,7 +18,7 @@
 │         │                    │                                          │ signal.raw                   │
 │         │                    │                               ┌──────────▼──────────┐                   │
 │         │                    │                               │     news-filter     │                   │
-│         │                    │                               │ (сквозной, Фаза 0)  │                   │
+│         │                    │                               │ (Nimble, Фаза 1)    │                   │
 │         │                    │                               └──────────┬──────────┘                   │
 │         │                    │                                          │ signal.scored                │
 │         │                    │                               ┌──────────▼──────────┐                   │
@@ -56,8 +56,9 @@
 
 > Человек не принимает решений по сделкам (см. `ROADMAP.md`): `scanner → news-filter → selector → order-executor`.
 > Telegram — лента уведомлений и аварийные команды (`/pause`, `/resume`, `/close`). Риск-менеджер в `order-executor`
-> остаётся последним фильтром. Сервис `news-filter` пока сквозной (`news_features={"status": "unavailable"}`,
-> `news_bypassed=true`), `selector` — заглушка (`selector_model_version="stub"`, выбирает всех); реальные модели — Фазы 1 и 3.
+> остаётся последним фильтром. `news-filter` спрашивает Nimble о новостях (`news_features`, флаг `news_block`; при недоступности
+> модели — `{"status":"unavailable"}` и `news_bypassed=true`), `selector` — заглушка (`selector_model_version="stub"`): выбирает всех,
+> кроме `news_block`; ранкер — Фаза 3.
 
 ---
 
@@ -67,8 +68,8 @@
 |--------|------------|-----------------|-------------|-----------------|
 | `api-gateway` | REST API, бэктест движок, управление сессиями, статистика | 8000 | 8000 (`/metrics`) | 2+ реплики |
 | `signal-generator` | Сканирование рынка (Top-30 пар), расчет технических индикаторов, свечные паттерны, автокалибровка порогов по исходам сигналов | — | 8011 | 1 реплика |
-| `news-filter` | `signal.raw` → `signal.scored`: новостные признаки (`news_features`). Пока сквозной (без модели, `news_bypassed=true`); источники новостей (CryptoPanic, Fear & Greed, Binance announcements) лежат в `enrichment.py` для Фазы 1 | — | 8015 | 1 реплика |
-| `selector` | `signal.scored` → `signal.selected`: выбор сигналов для исполнения. Заглушка: пропускает всех, пишет `decision_source=auto`, `selector_model_version=stub` | — | 8016 | 1 реплика |
+| `news-filter` | `signal.raw` → `signal.scored`: типизированные вопросы к Nimble по новостям (CryptoPanic, Fear & Greed, Binance announcements, funding/OI) → `news_features`, `news_block` | — | 8015 | 1 реплика |
+| `selector` | `signal.scored` → `signal.selected` / `signal.rejected`. Заглушка: пропускает всех, кроме `news_block`; `size_factor` при `news_bypassed`; `decision_source=auto`, `selector_model_version=stub` | — | 8016 | 1 реплика |
 | `order-executor` | Умное исполнение ордеров (TP1 1:1, Breakeven, TP2 1:2, Trailing Stop ATR, Time-based exit), портфельный риск-менеджмент (лимиты, корреляция, DD) | — | 8012 | 1–2 реплики |
 | `signal-tracker` | Определение исходов сигналов (TP/SL/Neutral), матрица классификации исходов (Outcome-Based Feedback Loop) | — | 8013 | 1 реплика |
 | `telegram-bot` | Уведомления («Открыта сделка», итоги разметки, брифинг), аварийные команды (`/pause`, `/resume`, `/close`), аналитика и графики matplotlib, ценовые алерты. Кнопок Approve/Reject нет | — | 8014 | 1 реплика |
