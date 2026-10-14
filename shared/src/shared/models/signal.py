@@ -205,7 +205,7 @@ class MarketDataCache(Base):
     open_interest: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     long_liquidation_4h: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     short_liquidation_4h: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
-    is_overnight_snapshot: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_overnight_snapshot: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
 
     def __repr__(self) -> str:
         return f"<MarketDataCache(symbol={self.symbol}, timeframe={self.timeframe})>"
