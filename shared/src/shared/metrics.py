@@ -66,6 +66,32 @@ NEWS_BYPASSED_TOTAL = Counter(
     ["reason"],
 )
 
+# 10. Nimble (news-filter decision model)
+NIMBLE_REQUEST_DURATION_SECONDS = Histogram(
+    "nimble_request_duration_seconds",
+    "Duration of Nimble /v1/systemone requests (cache hits excluded), including retries",
+    buckets=[0.05, 0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 6.0],
+)
+NIMBLE_UNAVAILABLE_TOTAL = Counter(
+    "nimble_unavailable_total",
+    "Nimble requests that produced no usable answer",
+    ["reason"],
+)
+NEWS_ADVERSE_EVENT_PROBABILITY = Histogram(
+    "trading_news_adverse_event_probability",
+    "Distribution of p(adverse_event) over processed signals",
+    buckets=[0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0],
+)
+NEWS_PROCESSED_TOTAL = Counter(
+    "trading_news_processed_total",
+    "Signals processed by news-filter, by outcome (ok / partial / unavailable)",
+    ["status"],
+)
+NEWS_BLOCK_TOTAL = Counter(
+    "trading_news_block_total",
+    "Signals flagged news_block (p(adverse_event) >= NEWS_ADVERSE_BLOCK_THRESHOLD)",
+)
+
 
 def start_service_metrics(port: int) -> bool:
     """Start standalone Prometheus metrics HTTP server on background thread."""
