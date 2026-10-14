@@ -35,6 +35,7 @@ def test_expiry_after_hours_uses_four_hours():
 ])
 def test_manual_override_accepts_aware_and_naive(monkeypatch, until):
     import signal_generator.session as session
+    import shared.session_mode as session_mode
 
     state = MagicMock()
     state.value = {"mode": "quiet", "source": "manual_api", "override_until": until}
@@ -42,7 +43,7 @@ def test_manual_override_accepts_aware_and_naive(monkeypatch, until):
     db.query.return_value.filter.return_value.first.return_value = state
     ctx = MagicMock()
     ctx.__enter__.return_value = db
-    monkeypatch.setattr(session, "get_db", lambda: ctx)
+    monkeypatch.setattr(session_mode, "get_db", lambda: ctx)
 
     assert session.TradingSessionManager().get_current_mode() == "quiet"
 

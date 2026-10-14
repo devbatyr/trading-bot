@@ -8,6 +8,7 @@ from shared.config import get_config
 from shared.database import get_db
 from shared.logger import get_logger
 from shared.models import SystemState
+from shared import session_mode
 
 logger = get_logger(__name__)
 
@@ -21,76 +22,16 @@ class TradingSessionManager:
         self._previous_mode: Optional[str] = None
 
     def get_current_mode(self) -> str:
-        """Determine current mode: active or quiet."""
-        # Check manual override first
-        override = self._get_manual_override()
-        if override:
-            return override
-
-        # Auto time-based mode
-        now = datetime.now(self.tz)
-        start = self._parse_time(self.config.trading_session_start)
-        end = self._parse_time(self.config.trading_session_end)
-
-        if start <= now.time() <= end:
-            return "active"
-        return "quiet"
+        """Determine current mode: active or quiet (shared logic, also used by order-executor)."""
+        return session_mode.get_current_mode()
 
     def _get_manual_override(self) -> Optional[str]:
         """Check if manual override is active."""
-        try:
-            with get_db() as db:
-                state = (
-                    db.query(SystemState)
-                    .filter(SystemState.key == "trading_mode")
-                    .first()
-                )
-                if not state or not state.value:
-                    return None
-
-                override_until = state.value.get("override_until")
-                source = state.value.get("source", "auto")
-
-                # If manual override with expiry
-                if override_until and source in ("manual_api", "manual_telegram"):
-                    until = datetime.fromisoformat(override_until)
-                    if until.tzinfo is None:
-                        until = until.replace(tzinfo=timezone.utc)
-                    else:
-                        until = until.astimezone(timezone.utc)
-
-                    now_utc = datetime.now(timezone.utc)
-                    if until > now_utc:
-                        return state.value.get("mode", "active")
-                    # Expired — clear override
-                    self._clear_override(db)
-                    return None
-
-                # If manual override without expiry (indefinite)
-                if source in ("manual_api", "manual_telegram"):
-                    return state.value.get("mode", "active")
-
-        except Exception as e:
-            logger.error("Failed to check manual override", error=str(e))
-
-        return None
-
-    def _clear_override(self, db) -> None:
-        """Clear expired manual override and revert to auto."""
-        state = db.query(SystemState).filter(SystemState.key == "trading_mode").first()
-        if state:
-            state.value = {"mode": self.get_auto_mode(), "source": "auto", "override_until": None}
-            db.commit()
-            logger.info("Manual override expired, reverted to auto")
+        return session_mode.get_manual_override()
 
     def get_auto_mode(self) -> str:
         """Get mode based purely on time (no override)."""
-        now = datetime.now(self.tz)
-        start = self._parse_time(self.config.trading_session_start)
-        end = self._parse_time(self.config.trading_session_end)
-        if start <= now.time() <= end:
-            return "active"
-        return "quiet"
+        return session_mode.get_auto_mode()
 
     def _parse_time(self, time_str: str) -> time:
         """Parse HH:MM string to time object."""

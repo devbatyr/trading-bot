@@ -53,3 +53,13 @@ def db():
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     yield get_db
+
+
+@pytest.fixture(autouse=True)
+def _active_mode(monkeypatch):
+    """Default to ACTIVE so tests do not depend on wall-clock vs. session hours; tests override it."""
+    import shared.session_mode as sm
+    import order_executor.consumer as oc
+
+    monkeypatch.setattr(oc, "get_current_mode", lambda: "active")
+    yield sm

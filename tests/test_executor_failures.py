@@ -103,3 +103,39 @@ def test_rejected_signal_is_not_a_taken_quadrant():
 
     assert determine_decision_quadrant("rejected", "tp_hit") == "missed_opportunity"
     assert determine_decision_quadrant("rejected", "sl_hit") == "correct_rejection"
+
+
+# ---- /pause (QUIET) stops execution ------------------------------------------------------------------
+
+@pytest.mark.parametrize("decision_source,status", [("auto", "pending"), ("manual_override", "approved")])
+def test_quiet_mode_rejects_instead_of_executing(db, monkeypatch, decision_source, status):
+    import order_executor.consumer as consumer
+
+    monkeypatch.setattr(consumer, "get_current_mode", lambda: "quiet")
+    sid = _add_signal(db, status=status)
+    FakeExecutor.outcome = ("raise", AssertionError("executor must not be called while paused"))
+    mq = _run(monkeypatch, sid, decision_source)
+
+    sig = _signal(db, sid)
+    assert sig.status == "rejected" and sig.reject_reason == "paused"
+    key, event = mq.published[0]
+    assert key == "signal.rejected" and event.rejected_by == "pause"
+
+
+def test_quiet_mode_leaves_finished_signals_alone(db, monkeypatch):
+    import order_executor.consumer as consumer
+
+    monkeypatch.setattr(consumer, "get_current_mode", lambda: "quiet")
+    sid = _add_signal(db, status="executed")
+    mq = _run(monkeypatch, sid)
+    assert _signal(db, sid).status == "executed" and not mq.published
+
+
+def test_mode_source_is_system_state(db):
+    """order-executor reads the same trading_mode row that /pause writes through api-gateway."""
+    import shared.session_mode as sm
+    from shared.models import SystemState
+
+    with db() as s:
+        s.add(SystemState(key="trading_mode", value={"mode": "quiet", "source": "manual_api", "override_until": None}))
+    assert sm.get_current_mode() == "quiet"
