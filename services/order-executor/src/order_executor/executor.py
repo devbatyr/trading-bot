@@ -18,6 +18,8 @@ class OrderExecutor:
     def __init__(self, exchange: Optional[BinanceFuturesClient] = None):
         self.exchange = exchange or BinanceFuturesClient()
         self.config = get_config()
+        # Why the last execute_signal returned None: ("risk_manager", reason) or ("execution_error", detail)
+        self.last_failure: Optional[tuple[str, str]] = None
 
     def calculate_position_size(
         self,
@@ -76,7 +78,8 @@ class OrderExecutor:
             return 0.001
 
     def execute_signal(self, signal_id: int) -> Optional[ExecutedTrade]:
-        """Execute a signal: entry + SL + TP orders."""
+        """Execute a signal: entry + SL + TP orders. On None, ``last_failure`` tells why (if known)."""
+        self.last_failure = None
         try:
             with get_db() as db:
                 signal = db.query(TradeSignal).filter(
@@ -123,6 +126,7 @@ class OrderExecutor:
                         symbol=signal.symbol,
                         reason=rejection_reason,
                     )
+                    self.last_failure = ("risk_manager", str(rejection_reason))
                     return None
 
                 position_size = round(raw_position_size * size_multiplier, 4)
@@ -236,6 +240,7 @@ class OrderExecutor:
 
         except Exception as e:
             logger.error("Failed to execute signal", signal_id=signal_id, error=str(e))
+            self.last_failure = ("execution_error", str(e))
             return None
 
     def close_position(

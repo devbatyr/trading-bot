@@ -6,13 +6,19 @@ from typing import Any
 
 from shared.database import get_db
 from shared.events import (
+    SignalRejectedEvent,
     TradeExecutedEvent,
     ClosePositionRequest,
     TradeClosedEvent,
 )
 from shared.logger import get_logger
 from shared.models import SignalStatus, TradeSignal
-from shared.mq import RabbitMQClient, ROUTING_KEY_TRADE_EXECUTED, ROUTING_KEY_TRADE_CLOSED
+from shared.mq import (
+    RabbitMQClient,
+    ROUTING_KEY_SIGNAL_REJECTED,
+    ROUTING_KEY_TRADE_EXECUTED,
+    ROUTING_KEY_TRADE_CLOSED,
+)
 
 from order_executor.executor import OrderExecutor
 
@@ -65,12 +71,37 @@ def _accept_selected_signal(signal_id: int, decision_source: str) -> bool:
         return True
 
 
+def _reject_approved_signal(signal_id: int, reason: str) -> bool:
+    """Terminal state for an accepted signal that did not become a trade: APPROVED -> REJECTED.
+
+    Frees the symbol for the scanner and keeps the signal out of the "taken" quadrants.
+    """
+    with get_db() as db:
+        signal = db.query(TradeSignal).filter(TradeSignal.id == signal_id).first()
+        if not signal or signal.status != SignalStatus.APPROVED.value:
+            return False
+        signal.status = SignalStatus.REJECTED.value
+        signal.rejected_at = datetime.utcnow()
+        signal.reject_reason = reason[:100]  # column is String(100)
+        db.commit()
+        return True
+
+
+async def _reject_and_publish(signal_id: int, reason: str, rejected_by: str, mq_client: RabbitMQClient) -> None:
+    if _reject_approved_signal(signal_id, reason):
+        await mq_client.publish(
+            ROUTING_KEY_SIGNAL_REJECTED,
+            SignalRejectedEvent(signal_id=signal_id, rejected_by=rejected_by, reject_reason=reason[:100]),
+        )
+        logger.warning("Signal rejected after selection", signal_id=signal_id, rejected_by=rejected_by, reason=reason)
+
+
 async def handle_signal_selected(body: dict[str, Any], mq_client: RabbitMQClient) -> None:
     """Handle signal selected event: accept it, run it through the risk manager and execute."""
     logger.info("Received signal selected", signal_id=body.get("signal_id"))
 
+    signal_id = body.get("signal_id")
     try:
-        signal_id = body.get("signal_id")
         if not signal_id:
             logger.error("No signal_id in event")
             return
@@ -98,9 +129,19 @@ async def handle_signal_selected(body: dict[str, Any], mq_client: RabbitMQClient
 
             await mq_client.publish(ROUTING_KEY_TRADE_EXECUTED, event)
             logger.info("Trade executed event published", trade_id=trade.id)
+        else:
+            kind, detail = executor.last_failure or ("execution_error", "unknown")
+            reason = detail if kind == "risk_manager" else f"execution_error: {detail}"
+            await _reject_and_publish(signal_id, reason, kind, mq_client)
 
     except Exception as e:
         logger.error("Failed to handle signal selected", error=str(e))
+        # Never leave an accepted signal in APPROVED: it blocks the symbol until expiry
+        try:
+            if signal_id:
+                await _reject_and_publish(signal_id, f"execution_error: {e}", "execution_error", mq_client)
+        except Exception as inner:
+            logger.error("Could not reject failed signal", signal_id=signal_id, error=str(inner))
 
 
 async def handle_close_request(body: dict[str, Any], mq_client: RabbitMQClient) -> None:
