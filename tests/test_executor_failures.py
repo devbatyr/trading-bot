@@ -17,7 +17,7 @@ class FakeExecutor:
     def __init__(self):
         self.last_failure = None
 
-    def execute_signal(self, signal_id):
+    def execute_signal(self, signal_id, size_factor=1.0):
         kind, payload = FakeExecutor.outcome
         if kind == "raise":
             raise payload

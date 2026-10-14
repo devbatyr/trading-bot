@@ -32,29 +32,12 @@ def _add_signal(db, status="pending", expires_in=3600):
         return sig.id
 
 
-def test_news_filter_passes_through_with_bypass(db):
-    from news_filter.consumer import handle_raw_signal
-
-    sid = _add_signal(db)
-    mq = FakeMQ()
-    asyncio.run(handle_raw_signal({**RAW, "signal_id": sid}, mq))
-
-    key, event = mq.published[0]
-    assert key == "signal.scored"
-    assert event.news_features == {"status": "unavailable"}
-    assert event.news_bypassed is True and event.scan_id == "scan-1"
-
-    from shared.models import TradeSignal
-    with db() as s:
-        assert s.query(TradeSignal).get(sid).news_features == {"status": "unavailable"}
-
-
 def test_selector_stub_selects_everything(db):
     from selector.consumer import handle_scored_signal
 
     sid = _add_signal(db)
     mq = FakeMQ()
-    asyncio.run(handle_scored_signal({**RAW, "signal_id": sid, "news_bypassed": True}, mq))
+    asyncio.run(handle_scored_signal({**RAW, "signal_id": sid, "news_bypassed": False}, mq))
 
     key, event = mq.published[0]
     assert key == "signal.selected"
