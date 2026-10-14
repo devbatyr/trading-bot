@@ -1,11 +1,19 @@
-"""Market sentiment and news enrichment for trade signals."""
+"""News sources for the news-filter: CryptoPanic, Binance announcements, Fear & Greed.
+
+Each source is best-effort (a failing source is skipped, never fatal) and cached in Redis. Only items that
+carry a publication time inside the last NEWS_WINDOW_HOURS are used.
+"""
 
 import json
-import os
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+
 import httpx
 import redis.asyncio as aioredis
 
+from shared.config import Config, get_config
 from shared.logger import get_logger
 
 logger = get_logger(__name__)
@@ -13,120 +21,175 @@ logger = get_logger(__name__)
 FNG_URL = "https://api.alternative.me/fng/?limit=1"
 BINANCE_ANNOUNCEMENTS_URL = "https://www.binance.com/bapi/composite/v1/public/cms/article/list/query?type=1&pageSize=20&pageNo=1"
 
+NEWS_WINDOW_HOURS = 24
 FNG_CACHE_TTL = 6 * 3600  # 6 hours
-BINANCE_CACHE_TTL = 3600   # 1 hour
+BINANCE_CACHE_TTL = 3600  # 1 hour
+CRYPTOPANIC_CACHE_TTL = 600  # 10 minutes
+SOURCE_TIMEOUT = 4.0
 
 
-class SentimentEnricher:
-    """Enriches trading signals with Fear & Greed index and Binance announcements."""
+@dataclass
+class NewsItem:
+    title: str
+    source: str
+    published_at: datetime  # aware UTC
 
-    def __init__(self, redis_client: Optional[aioredis.Redis] = None) -> None:
+
+@dataclass
+class NewsContext:
+    """Everything the state builder needs for one symbol."""
+
+    fear_and_greed: Optional[dict[str, Any]] = None
+    symbol_news: list[NewsItem] = field(default_factory=list)
+    general_news: list[NewsItem] = field(default_factory=list)
+    announcements: list[NewsItem] = field(default_factory=list)
+
+
+def _parse_time(value: Any) -> Optional[datetime]:
+    """ISO string or epoch (s / ms) -> aware UTC; None if unusable."""
+    try:
+        if isinstance(value, (int, float)):
+            seconds = value / 1000.0 if value > 1e11 else float(value)
+            return datetime.fromtimestamp(seconds, tz=timezone.utc)
+        if isinstance(value, str) and value:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def recent(items: list[NewsItem], now: Optional[datetime] = None, hours: int = NEWS_WINDOW_HOURS) -> list[NewsItem]:
+    """Items from the last ``hours`` hours, newest first."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(hours=hours)
+    return sorted((i for i in items if cutoff <= i.published_at <= now + timedelta(minutes=5)), key=lambda i: i.published_at, reverse=True)
+
+
+def base_asset(symbol: str) -> str:
+    symbol = symbol.upper()
+    for quote in ("USDT", "BUSD", "USDC"):
+        if symbol.endswith(quote):
+            return symbol[: -len(quote)]
+    return symbol
+
+
+class NewsSources:
+    """Fetches and caches the three news sources."""
+
+    def __init__(self, redis_client: Optional[aioredis.Redis] = None, config: Optional[Config] = None):
         self.redis = redis_client
-        self.cryptopanic_token = os.getenv("CRYPTOPANIC_API_KEY", "")
-        self._memory_cache: dict[str, Any] = {}
+        self.config = config or get_config()
+        self._memory_cache: dict[str, tuple[float, Any]] = {}
 
-    async def get_fear_and_greed(self) -> dict[str, Any]:
-        """Fetch alternative.me Fear & Greed index with 6-hour caching."""
-        cache_key = "fng_index_cache"
+    # ---- cache helpers ------------------------------------------------------------------------------------
+    async def _cached(self, key: str) -> Optional[Any]:
         if self.redis:
             try:
-                cached = await self.redis.get(cache_key)
-                if cached:
-                    return json.loads(cached)
+                raw = await self.redis.get(key)
+                if raw:
+                    return json.loads(raw)
+            except Exception:
+                pass
+        hit = self._memory_cache.get(key)
+        if hit and hit[0] > time.monotonic():
+            return hit[1]
+        return None
+
+    async def _store(self, key: str, value: Any, ttl: int) -> None:
+        self._memory_cache[key] = (time.monotonic() + ttl, value)
+        if self.redis:
+            try:
+                await self.redis.setex(key, ttl, json.dumps(value))
             except Exception:
                 pass
 
-        if cache_key in self._memory_cache:
-            return self._memory_cache[cache_key]
+    @staticmethod
+    def _to_items(raw: list[dict[str, Any]], source: str) -> list[NewsItem]:
+        items = []
+        for r in raw:
+            ts = _parse_time(r.get("ts"))
+            if ts and r.get("title"):
+                items.append(NewsItem(title=str(r["title"]), source=source, published_at=ts))
+        return items
 
+    # ---- sources ------------------------------------------------------------------------------------------
+    async def fear_and_greed(self) -> Optional[dict[str, Any]]:
+        key = "news:fng"
+        cached = await self._cached(key)
+        if cached:
+            return cached
         try:
-            async with httpx.AsyncClient(timeout=4.0) as client:
+            async with httpx.AsyncClient(timeout=SOURCE_TIMEOUT) as client:
                 resp = await client.get(FNG_URL, headers={"User-Agent": "TradingBot/1.0"})
-                if resp.status_code == 200:
-                    data = resp.json()
-                    item = data.get("data", [{}])[0]
-                    result = {
-                        "value": int(item.get("value", 50)),
-                        "classification": item.get("value_classification", "Neutral"),
-                    }
-                    if self.redis:
-                        try:
-                            await self.redis.setex(cache_key, FNG_CACHE_TTL, json.dumps(result))
-                        except Exception:
-                            pass
-                    self._memory_cache[cache_key] = result
-                    return result
+            if resp.status_code == 200:
+                item = resp.json().get("data", [{}])[0]
+                result = {"value": int(item["value"]), "classification": item.get("value_classification", "Neutral")}
+                await self._store(key, result, FNG_CACHE_TTL)
+                return result
         except Exception as e:
             logger.warning("Failed to fetch Fear & Greed index", error=str(e))
+        return None
 
-        return {"value": 50, "classification": "Neutral"}
-
-    async def get_binance_announcements(self) -> list[str]:
-        """Fetch latest Binance announcements (delistings, margin changes)."""
-        cache_key = "binance_announcements_cache"
-        if self.redis:
+    async def binance_announcements(self) -> list[NewsItem]:
+        key = "news:binance_announcements"
+        cached = await self._cached(key)
+        if cached is None:
+            cached = []
             try:
-                cached = await self.redis.get(cache_key)
-                if cached:
-                    return json.loads(cached)
-            except Exception:
-                pass
-
-        if cache_key in self._memory_cache:
-            return self._memory_cache[cache_key]
-
-        try:
-            async with httpx.AsyncClient(timeout=4.0) as client:
-                resp = await client.get(BINANCE_ANNOUNCEMENTS_URL, headers={"User-Agent": "TradingBot/1.0"})
+                async with httpx.AsyncClient(timeout=SOURCE_TIMEOUT) as client:
+                    resp = await client.get(BINANCE_ANNOUNCEMENTS_URL, headers={"User-Agent": "TradingBot/1.0"})
                 if resp.status_code == 200:
-                    data = resp.json()
-                    titles = []
-                    for cat in data.get("data", {}).get("catalogs", []):
-                        for art in cat.get("articles", []):
-                            title = art.get("title", "")
-                            if title:
-                                titles.append(title)
-                    if self.redis:
-                        try:
-                            await self.redis.setex(cache_key, BINANCE_CACHE_TTL, json.dumps(titles))
-                        except Exception:
-                            pass
-                    self._memory_cache[cache_key] = titles
-                    return titles
-        except Exception as e:
-            logger.warning("Failed to fetch Binance announcements", error=str(e))
+                    for catalog in resp.json().get("data", {}).get("catalogs", []):
+                        for art in catalog.get("articles", []):
+                            cached.append({"title": art.get("title", ""), "ts": art.get("releaseDate")})
+                    await self._store(key, cached, BINANCE_CACHE_TTL)
+            except Exception as e:
+                logger.warning("Failed to fetch Binance announcements", error=str(e))
+        return self._to_items(cached, "binance_announcement")
 
-        return []
+    async def cryptopanic(self, asset: Optional[str]) -> list[NewsItem]:
+        """News for one asset (``asset``) or the general feed (None). Needs CRYPTOPANIC_API_KEY."""
+        token = self.config.cryptopanic_api_key
+        if not token:
+            return []
+        key = f"news:cryptopanic:{asset or 'general'}"
+        cached = await self._cached(key)
+        if cached is None:
+            cached = []
+            params = {"auth_token": token, "public": "true", "kind": "news"}
+            if asset:
+                params["currencies"] = asset
+            try:
+                async with httpx.AsyncClient(timeout=SOURCE_TIMEOUT) as client:
+                    resp = await client.get(self.config.cryptopanic_url, params=params)
+                if resp.status_code == 200:
+                    for r in resp.json().get("results", []):
+                        cached.append({"title": r.get("title", ""), "ts": r.get("published_at") or r.get("created_at")})
+                    await self._store(key, cached, CRYPTOPANIC_CACHE_TTL)
+            except Exception as e:
+                logger.warning("Failed to fetch CryptoPanic", asset=asset, error=str(e))
+        return self._to_items(cached, "cryptopanic")
 
-    async def enrich_signal(self, signal_data: dict[str, Any]) -> dict[str, Any]:
-        """Add macro sentiment and delisting warnings to signal data for downstream news features."""
-        symbol = signal_data.get("symbol", "").upper()
-        base_asset = symbol.replace("USDT", "").replace("BUSD", "")
+    async def gather(self, symbol: str) -> NewsContext:
+        """All sources for one symbol, concurrently; failures leave the corresponding part empty."""
+        import asyncio
 
-        # 1. Fear & Greed
-        fng = await self.get_fear_and_greed()
-        fng_val = fng.get("value", 50)
-        fng_class = fng.get("classification", "Neutral")
-        sentiment_summary = f"Macro Sentiment: {fng_val}/100 ({fng_class})"
+        asset = base_asset(symbol)
+        fng, symbol_news, general_news, announcements = await asyncio.gather(
+            self.fear_and_greed(),
+            self.cryptopanic(asset),
+            self.cryptopanic(None),
+            self.binance_announcements(),
+            return_exceptions=True,
+        )
 
-        # 2. Binance Announcements & Delisting Check
-        announcements = await self.get_binance_announcements()
-        delisting_warning = False
-        relevant_titles = []
+        def ok(value, default):
+            return default if isinstance(value, Exception) else value
 
-        delisting_keywords = ["delist", "removal of", "suspend", "close trading"]
-        for title in announcements:
-            title_lower = title.lower()
-            if base_asset.lower() in title_lower:
-                relevant_titles.append(title)
-                if any(kw in title_lower for kw in delisting_keywords):
-                    delisting_warning = True
-
-        if delisting_warning:
-            sentiment_summary += f" | ⚠️ ВНИМАНИЕ: Обнаружено объявление о делистинге/снятии пар для {base_asset}!"
-            signal_data["delisting_risk"] = True
-
-        signal_data["news_sentiment"] = sentiment_summary
-        signal_data["news_titles"] = relevant_titles[:3] if relevant_titles else announcements[:2]
-
-        return signal_data
+        return NewsContext(
+            fear_and_greed=ok(fng, None),
+            symbol_news=ok(symbol_news, []),
+            general_news=ok(general_news, []),
+            announcements=ok(announcements, []),
+        )

@@ -623,6 +623,7 @@ class MarketScanner:
                         risk_reward_ratio=res.risk_reward_ratio,
                         higher_tf_trend=res.higher_tf_trend,
                         funding_rate=res.funding_rate,
+                        open_interest=res.open_interest,
                         technical_score=res.technical_score,
                         market_structure=market_structure_dict,
                         indicators=res.indicators,

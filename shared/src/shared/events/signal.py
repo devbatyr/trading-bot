@@ -26,6 +26,7 @@ class SignalRawEvent(BaseEvent):
     # Context & Technicals
     higher_tf_trend: Optional[str] = None
     funding_rate: Optional[float] = None
+    open_interest: Optional[float] = None
     market_structure: Optional[dict[str, Any]] = None
     technical_score: Optional[float] = None
     indicators: Optional[dict[str, Any]] = None
@@ -63,6 +64,8 @@ class SignalScoredEvent(BaseEvent):
     # News features: typed probabilities, or {"status": "unavailable"}
     news_features: Optional[dict[str, Any]] = None
     news_bypassed: bool = False
+    # p(adverse_event) >= NEWS_ADVERSE_BLOCK_THRESHOLD: selector must not pass the signal on
+    news_block: bool = False
 
     scan_id: Optional[str] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
