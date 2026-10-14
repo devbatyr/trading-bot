@@ -34,7 +34,7 @@ services/api-gateway/src/api_gateway/
 │   └── engine.py          # Побарный симулятор стратегии (Backtest Engine)
 └── routers/
     ├── health.py          # Health checks (/health, /ready)
-    ├── signals.py         # Управление сигналами (approve, reject, scan)
+    ├── signals.py         # Управление сигналами (scan, аварийные approve/reject)
     ├── positions.py       # Управление позициями
     ├── mode.py            # Управление режимами (ACTIVE / QUIET)
     ├── stats.py           # Статистика и запуск бэктеста
@@ -54,10 +54,10 @@ services/api-gateway/src/api_gateway/
 - `GET /api/v1/signals?status=pending&limit=50` — получение списка сигналов.
 - `GET /api/v1/signals/{id}` — детальная информация по конкретному сигналу.
 - `POST /api/v1/signals/scan` — запуск немедленного сканирования рынка.
-- `POST /api/v1/signals/{id}/approve` — ручное подтверждение сигнала.
-  - Публикует событие `signal.approved` в RabbitMQ.
+- `POST /api/v1/signals/{id}/approve` — **аварийное** ручное подтверждение сигнала. Работает только при `MANUAL_OVERRIDE_ENABLED=true` (по умолчанию `false` → `403`).
+  - Пишет `decision_source="manual_override"`, публикует `signal.selected` с тем же `decision_source` (исполнение идёт через риск-менеджер).
   - Сохраняет действие пользователя в `trader_actions`.
-- `POST /api/v1/signals/{id}/reject` — отклонение сигнала.
+- `POST /api/v1/signals/{id}/reject` — **аварийное** отклонение сигнала (тоже `403` без `MANUAL_OVERRIDE_ENABLED=true`, пишет `decision_source="manual_override"`).
   - Принимает тело с причиной (`reject_reason`, `comment`).
   - Сохраняет `TraderAction` с фиксацией времени реакции и состояния рынка.
 - `GET /api/v1/signals/counts/by-status` — статистика сигналов по статусам.
@@ -143,7 +143,7 @@ curl -X POST http://localhost:8000/api/v1/stats/backtest \
 ## События RabbitMQ
 
 **Публикуемые:**
-- `signal.approved` — подтверждение входа в сделку.
+- `signal.selected` — только при ручном override (`decision_source="manual_override"`).
 - `signal.rejected` — отклонение сигнала.
 - `trigger.scan` — принудительный запуск сканирования.
 - `position.close_request` — запрос на закрытие позиции.

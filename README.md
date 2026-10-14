@@ -1,6 +1,6 @@
 # Binance Trading Platform
 
-Высоконадежная микросервисная платформа для алгоритмической торговли на Binance Futures (USDT-M) с интеграцией локальной LLM (Ollama), адаптивным машинным обучением, умным управлением позициями и полным стеком мониторинга Prometheus + Grafana.
+Высоконадежная микросервисная платформа для алгоритмической торговли на Binance Futures (USDT-M) с полностью автоматическим выбором сигналов (без участия человека в решениях), умным управлением позициями и полным стеком мониторинга Prometheus + Grafana.
 
 ---
 
@@ -12,48 +12,54 @@
 │                                                                                                        │
 │  ┌──────────────┐     ┌──────────────┐      ┌────────────────────────────────────────────────────────┐ │
 │  │  api-gateway │     │ telegram-bot │      │                    signal-generator                    │ │
-│  │  (REST API / │     │ (Dashboard v2│      │  ┌──────────────────┐ ┌───────────────┐ ┌────────────┐ │ │
-│  │   Backtest)  │     │  & Controls) │      │  │ Multi-Scoring TA │ │ LightGBM Pref │ │Auto-Calibr.│ │ │
-│  └──────┬───────┘     └──────┬───────┘      │  └──────────────────┘ └───────────────┘ └────────────┘ │ │
+│  │  (REST API / │     │(уведомления, │      │        ┌──────────────────┐   ┌──────────────┐         │ │
+│  │   Backtest)  │     │ /pause /close│      │        │ Multi-Scoring TA │   │ Auto-Calibr. │         │ │
+│  └──────┬───────┘     └──────▲───────┘      │        └──────────────────┘   │ (по исходам) │         │ │
+│         │                    │              │                               └──────────────┘         │ │
 │         │                    │              └───────────────────────────┬────────────────────────────┘ │
-│         │                    │                                          │                              │
-│         │                    │                                   signal.raw (AMQP)                     │
-│         │                    │                                          │                              │
+│         │                    │                                          │ signal.raw                   │
 │         │                    │                               ┌──────────▼──────────┐                   │
-│         │                    │                               │      llm-filter     │                   │
-│         │                    │                               │ (Ollama + News + FG)│                   │
+│         │                    │                               │     news-filter     │                   │
+│         │                    │                               │ (сквозной, Фаза 0)  │                   │
 │         │                    │                               └──────────┬──────────┘                   │
-│         │                    │                                          │                              │
-│         │                    │                                  signal.created (AMQP)                  │
-│         │                    │                                          │                              │
-│         │             ┌──────▼──────────────────────────────────────────▼────────┐                     │
+│         │                    │                                          │ signal.scored                │
+│         │                    │                               ┌──────────▼──────────┐                   │
+│         │                    │                               │       selector      │                   │
+│         │                    │                               │  (заглушка: все)    │                   │
+│         │                    │                               └──────────┬──────────┘                   │
+│         │                    │                                          │ signal.selected              │
+│         │             ┌──────┴──────────────────────────────────────────▼────────┐                     │
 │         │             │                   RabbitMQ (Exchange: trading)           │◀── host:5672        │
 │         │             └──────┬───────────────────────────────┬───────────────────┘                     │
-│         │                    │                               │                                         │
 │         │                    │                               │                                         │
 │         │             ┌──────▼──────────┐             ┌──────▼──────────┐    ┌──────────────────────┐  │
 │         │             │  order-executor │             │ signal-tracker  │    │  websocket-service   │  │
 │         │             │(Smart Pos / Risk│             │(Outcome Feedback│    │ (Real-time Binance)  │  │
 │         │             └──────┬──────────┘             └──────┬──────────┘    └──────────┬───────────┘  │
-│         │                    │                               │                          │              │
+│         │                    │ trade.executed                │                          │              │
 │         └───────────┬────────┴───────────────────────────────┴──────────────────────────┘              │
 │                     │                                                                                  │
 │                     │                     ┌───────────────────────────────────┐                        │
 │                     │                     │        Observability Stack        │                        │
 │                     │                     │  Prometheus (9090) ──► Scrapes    │                        │
-│                     │                     │  Grafana (3000) ──► 4 Dashboards  │                        │
+│                     │                     │  Grafana (3000) ──► 5 Dashboards  │                        │
 │                     │                     └───────────────────────────────────┘                        │
 └─────────────────────┼──────────────────────────────────────────────────────────────────────────────────┘
                       │
-        ┌─────────────┴────────────┐             ┌───────────────────────────┐
-        ▼                          ▼             ▼                           ▼
-┌───────────────┐          ┌───────────────┐   ┌───────────────────────────┐ ┌───────────────────────────┐
-│  PostgreSQL   │◀ host    │     Redis     │   │   Binance Futures API     │ │ LLM Server (AMD 5600)   │
-│(Signals/Trades│ :5432    │(Price Cache,  │   │(REST / WebSocket Streams) │ │ Ollama (qwen3.5:9b)     │
-│ TraderActions)│          │ Watchlist,    │   └───────────────────────────┘ │ http://llm-server:11434   │
-└───────────────┘          │ Settings, DD) │                                 └───────────────────────────┘
+        ┌─────────────┴────────────┐
+        ▼                          ▼                          ▼
+┌───────────────┐          ┌───────────────┐          ┌───────────────────────────┐
+│  PostgreSQL   │◀ host    │     Redis     │          │   Binance Futures API     │
+│(Signals/Trades│ :5432    │(Price Cache,  │          │(REST / WebSocket Streams) │
+│ TraderActions)│          │ Watchlist,    │          └───────────────────────────┘
+└───────────────┘          │ Settings, DD) │
                            └───────────────┘
 ```
+
+> Человек не принимает решений по сделкам (см. `ROADMAP.md`): `scanner → news-filter → selector → order-executor`.
+> Telegram — лента уведомлений и аварийные команды (`/pause`, `/resume`, `/close`). Риск-менеджер в `order-executor`
+> остаётся последним фильтром. Сервис `news-filter` пока сквозной (`news_features={"status": "unavailable"}`,
+> `news_bypassed=true`), `selector` — заглушка (`selector_model_version="stub"`, выбирает всех); реальные модели — Фазы 1 и 3.
 
 ---
 
@@ -62,11 +68,12 @@
 | Сервис | Описание | Порт сервиса | Порт Prometheus |
 |--------|----------|--------------|-----------------|
 | `api-gateway` | REST API, управление сессиями, запуск бэктестов (`/stats/backtest`), прокси сигналов | `8000` | `8000` (`/metrics`) |
-| `signal-generator` | Сканер рынка (Top-30 USDT), мульти-факторный scoring, свечные паттерны, модель предпочтений LightGBM, автокалибровка весов | — | `8011` |
-| `llm-filter` | Обогащение сигналов через локальную модель `qwen3.5:9b`, проверка новостей CryptoPanic и индекса Fear & Greed, A/B/C грейдирование, fallback bypass | — | `8015` |
+| `signal-generator` | Сканер рынка (Top-30 USDT), мульти-факторный scoring, свечные паттерны, автокалибровка порогов по исходам сигналов | — | `8011` |
+| `news-filter` | Новостные признаки сигналов (`signal.raw` → `signal.scored`). Пока сквозной: `news_features={"status":"unavailable"}`, `news_bypassed=true`; модель — Фаза 1 | — | `8015` |
+| `selector` | Выбор сигналов для исполнения (`signal.scored` → `signal.selected`). Пока заглушка: выбирает всех (`decision_source=auto`, `selector_model_version=stub`) | — | `8016` |
 | `order-executor` | Умное исполнение ордеров (Partial TP 1:1/1:2, Breakeven SL, Trailing Stop ATR, Time-based exit), портфельный риск-менеджер (лимиты, корреляция, DD) | — | `8012` |
 | `signal-tracker` | Трекинг сигналов (TP/SL/Neutral), матрица исходов (True Positive, False Positive, Missed, Correct Rejection) | — | `8013` |
-| `telegram-bot` | Интерактивный Telegram Dashboard v2: нативное меню, карточки сигналов с A/B/C бейджами, сбор причин отклонения/закрытия, графики matplotlib | — | `8014` |
+| `telegram-bot` | Telegram: уведомления («Открыта сделка», итоги разметки, брифинг), аварийные `/pause` `/resume` `/close`, аналитика и графики matplotlib. Кнопок Approve/Reject нет | — | `8014` |
 | `websocket-service` | Real-time цены котировок Binance Futures через WebSocket в Redis (TTL 60s) | `8001` | — |
 | `prometheus` | Сбор и хранение метрик со всех микросервисов платформы | `9090` | — |
 | `grafana` | Дашборды мониторинга платформы (anonymous admin) | `3000` | — |
@@ -77,10 +84,10 @@
 
 1. **ACTIVE (09:00–18:00 UTC+5, Алматы):**
    - Сканер запускается каждые 15 минут.
-   - Сигналы обогащаются через `llm-filter` и отправляются в Telegram с кнопками подтверждения.
+   - Кандидаты проходят `news-filter → selector → order-executor` автоматически; в Telegram приходит информационная карточка «Открыта сделка».
    - Срок жизни сигналов (`expires_at`) ограничен концом сессии (18:00).
 2. **QUIET (18:00–09:00 + автоматический / ручной):**
-   - Сканер не генерирует алерты, но собирает ночные снимки рынка для утреннего брифинга.
+   - Сканер не публикует сигналы (новые сделки не открываются), но собирает ночные снимки рынка для утреннего брифинга.
 3. **Автоматический переход в QUIET:**
    - При достижении дневной просадки `-3%` бот автоматически переходит в режим `QUIET` (только наблюдение).
 4. **Emergency Kill Switch:**
@@ -109,14 +116,12 @@
 - Защита от серий убытков: при 3 убыточных сделках подряд рабочий размер ордера временно снижается на 50%.
 - Динамический риск: размер риска (1%, 2%, 3%) переключается в реальном времени через Telegram `/settings`.
 
-### 3. LLM-Фильтрация и анализ (Ollama + Qwen 3.5)
-- Локальный инференс на выделенном сервере (AMD Ryzen 5 5600 / 12GB VRAM).
-- Строгая JSON-схема: скор качества (1-10), вердикт (`APPROVE`/`REJECT`/`ADJUST`), риски, теги, корректировка SL/TP.
-- Грейдирование сигналов:
-  - 🟢 **Grade A (8–10):** мощный сетап с высокой вероятностью успеха.
-  - 🟡 **Grade B (5–7):** рабочий сетап для ручного подтверждения.
-  - 🔴 **Grade C (1–4):** слабый сетап (фильтруется согласно настройкам).
-- **Fallback Passthrough:** при отключении или недоступности LLM-сервера пайплайн не останавливается — сигналы маркируются флагом `⚠️ LLM offline — raw signal`.
+### 3. Автоматический выбор сигналов (news-filter → selector)
+Человек не принимает решений по сделкам (см. `ROADMAP.md`). Кандидат скана проходит цепочку
+`signal.raw → news-filter → signal.scored → selector → signal.selected → order-executor`, а `risk_manager` остаётся последним фильтром.
+- **news-filter** — новостные признаки (`news_features`). В Фазе 0 сквозной; генеративный LLM-анализ и грейды A/B/C удалены.
+- **selector** — выбор кандидатов и ранжирование. В Фазе 0 заглушка «выбрать всех»; ранкер на исходах — Фаза 3.
+- **Аварийный ручной путь:** `POST /api/v1/signals/{id}/approve|reject` работает только при `MANUAL_OVERRIDE_ENABLED=true` (иначе `403`) и пишет `decision_source="manual_override"`.
 
 ### 4. Встроенный движок бэктестинга (Backtest Engine)
 - Эндпоинт `POST /api/v1/stats/backtest` и Telegram-команда `/backtest [SYMBOL] [days]`.
@@ -129,15 +134,16 @@
 - Автоматическая рассылка в **08:30 Almaty** или по команде `/briefing`.
 - **Market Heatmap:** генерация изображения тепловой карты топ-30 монет (сетка 5×6) через headless Matplotlib.
 - Статистика ночной сессии, данные ликвидаций, спайки фандинга, CryptoPanic новости и индекс Fear & Greed.
-- Макро-план от LLM с рекомендацией чувствительности фильтров.
+- Макро-план (rule-based; при доступном Ollama — текст от LLM, это справочный текст вне торгового пути).
 
 ### 6. Мониторинг и Observability (Prometheus + Grafana)
 - Сквозные метрики во всех микросервисах через `shared.metrics`.
-- 4 преднастроенных дашборда в Grafana:
+- 5 преднастроенных дашбордов в Grafana:
   1. **Trading Performance** — PnL, Winrate, Volume, Max Drawdown, Equity.
-  2. **Signal Quality** — распределение скоринга, сходимость алго и LLM, грейды A/B/C.
+  2. **Signal Quality** — распределение скоринга, направление сигналов.
   3. **System Health** — задержка сканирования, очереди RabbitMQ, пулы соединений БД, Redis.
-  4. **LLM Filter Stats** — время инференса, Bypass rate, нагрузка на модель.
+  4. **News Filter** — время обработки, Bypass.
+  5. **Selector** — каркас под метрики Фазы 3.
 
 ---
 
@@ -169,9 +175,7 @@ DRY_RUN=true
 RISK_PER_TRADE=0.02
 LEVERAGE=3
 
-OLLAMA_URL=http://192.168.1.20:11434
-LLM_MODEL=qwen3.5:9b
-LLM_ENABLED=true
+MANUAL_OVERRIDE_ENABLED=false   # аварийное ручное approve/reject через API
 ```
 
 ### 2. Запуск через Docker Compose (локально)
@@ -216,20 +220,19 @@ kubectl get pods -n trading
 | `/status` | Баланс аккаунта, текущий режим (ACTIVE/QUIET), риск |
 | `/mode [active\|quiet] [hours]` | Переключение режима работы платформы |
 | `/scan` | Принудительный запуск сканирования рынка |
-| `/signals` | Список ожидающих сигналов |
-| `/pending` | Карточки сигналов с кнопками Approve / Reject |
+| `/signals` | Список сигналов в статусе pending |
+| `/pause [hours]` | Пауза: режим QUIET, новые сделки не открываются |
+| `/resume` | Возобновить работу: режим ACTIVE |
+| `/selector` | Статус модели-селектора (сейчас «stub») |
 | `/positions` | Открытые позиции с PnL и кнопками частичного/полного закрытия |
 | `/close <id>` | Закрытие позиции по идентификатору |
 | `/report` | Сводка по завершенным сделкам и статистике |
-| `/approved` | История одобренных и исполненных сделок |
-| `/rejected` | Список отклонённых сигналов с зафиксированными причинами |
-| `/missed` | Анализ упущенной прибыли по отклоненным сетапам |
 | `/analytics` | 3-панельный график: кривая капитала (30d), PnL по инструментам, донат винрейта |
-| `/journal` | Таймлайн торговых действий трейдера и закрытых позиций за текущую сессию |
+| `/journal` | Таймлайн ручных действий и закрытых позиций за текущую сессию |
 | `/watchlist` | Просмотр приоритетного списка монет (`/watchlist add SYMBOL`, `/watchlist remove SYMBOL`) |
 | `/alert <SYM> <PRICE>` | Установка ценового уведомления с мониторингом каждые 25 сек |
-| `/settings` | Интерактивное инлайн-меню: Риск (1/2/3%), LLM On/Off, Мин. грейд (A / A+B), Мин. скор |
-| `/explain <id>` | Детальный разбор сетапа, индикаторов и заключения LLM по ID сигнала |
+| `/settings` | Интерактивное инлайн-меню: Риск (1/2/3%) |
+| `/explain <id>` | Разбор сетапа, индикаторов и аудита селектора по ID сигнала |
 | `/briefing` | Внеочередной запуск утреннего брифинга с отправкой тепловой карты рынка |
 | `/backtest [SYM] [days]` | Симуляция торговой стратегии с генерацией отчета и графика эквити |
 
@@ -240,14 +243,14 @@ kubectl get pods -n trading
 ### Health & Observability
 - `GET /health` — проверка работоспособности сервиса
 - `GET /ready` — K8s readiness probe
-- `GET /metrics` — Prometheus метрики (порты 8000, 8011–8015)
+- `GET /metrics` — Prometheus метрики (порты 8000, 8011–8016)
 
 ### Signals & Scanning
 - `GET /api/v1/signals?status=pending` — получение списка сигналов
 - `GET /api/v1/signals/{id}` — детальная информация по сигналу
 - `POST /api/v1/signals/scan` — запуск немедленного сканирования
-- `POST /api/v1/signals/{id}/approve` — ручное подтверждение сигнала
-- `POST /api/v1/signals/{id}/reject` — отклонение сигнала с фиксацией причины
+- `POST /api/v1/signals/{id}/approve` — аварийное ручное подтверждение (только `MANUAL_OVERRIDE_ENABLED=true`, иначе `403`)
+- `POST /api/v1/signals/{id}/reject` — аварийное отклонение с фиксацией причины (то же условие)
 
 ### Positions & Risk
 - `GET /api/v1/positions/open` — открытые позиции (с рассчитанной маржой и notional)
@@ -276,7 +279,7 @@ trading-bot/
 ├── shared/                       # Общая библиотека (models, events, mq, metrics)
 │   ├── src/shared/
 │   │   ├── models/              # SQLAlchemy: TradeSignal, ExecutedTrade, TraderAction, SystemState
-│   │   ├── events/              # Pydantic-события RabbitMQ (SignalRaw, SignalCreated, TradeExecuted, etc.)
+│   │   ├── events/              # Pydantic-события RabbitMQ (SignalRaw, SignalScored, SignalSelected, TradeExecuted, etc.)
 │   │   ├── mq/                  # Асинхронный aio-pika клиент
 │   │   ├── metrics.py           # Единый экспортер метрик Prometheus
 │   │   ├── binance_client.py    # Асинхронный клиент Binance Futures
@@ -285,15 +288,18 @@ trading-bot/
 ├── services/
 │   ├── api-gateway/             # FastAPI REST шлюз + движок бэктестинга
 │   │   └── src/api_gateway/backtest/  # Engine бэктестера
-│   ├── signal-generator/        # Сканер рынка, скоринг, свечные паттерны, ML Preference & Auto-Calibration
-│   ├── llm-filter/              # Сервис LLM-фильтрации (Ollama, CryptoPanic, Fear&Greed, Fallback)
+│   ├── signal-generator/        # Сканер рынка, скоринг, свечные паттерны, Auto-Calibration по исходам
+│   ├── news-filter/             # Новостные признаки (сквозной в Фазе 0; источники CryptoPanic, Fear&Greed в enrichment.py)
+│   ├── selector/                # Выбор сигналов (заглушка в Фазе 0)
 │   ├── order-executor/          # Исполнение ордеров, Smart Position Manager (TP1/TP2/Trailing/Time-exit), Risk Manager
 │   ├── signal-tracker/          # Резолюция сигналов, Outcome Decision Matrix (TP/FP/Missed)
 │   ├── telegram-bot/            # Telegram-бот (Dashboard v2, графики matplotlib, инлайн-настройки)
 │   └── websocket-service/       # WebSocket-клиент котировок Binance в Redis
 ├── infra/
 │   ├── k8s/                     # Kubernetes манифесты (Deployments, Services, ConfigMaps, Secrets)
-│   └── monitoring/              # Мониторинг (Prometheus, Grafana, 4 дашборда)
+│   └── monitoring/              # Мониторинг (Prometheus, Grafana, 5 дашбордов)
+├── tests/                       # pytest: регрессии аудита и пайплайн Фазы 0
+├── scripts/                     # build_and_import.sh, reset_trading_data.sh (чистый старт данных)
 ├── docs/                        # Подробная техническая документация по компонентам
 └── docker-compose.yml           # Локальное окружение для разработки
 ```

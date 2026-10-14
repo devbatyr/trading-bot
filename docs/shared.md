@@ -39,7 +39,7 @@ shared/src/shared/
 ## Модели базы данных (SQLAlchemy)
 
 ### 1. `TraderAction` (`trader_actions`)
-Предназначена для сохранения полного аудита каждого действия пользователя (одобрения, отклонения, закрытия). Служит датасетом для обучения ML-моделей:
+Аудит ручных действий пользователя (закрытие позиции, аварийные approve/reject при `MANUAL_OVERRIDE_ENABLED=true`). Не используется для обучения и калибровки — решения о сделках принимает `selector`:
 - `id`: BigInteger Primary Key
 - `signal_id`: Integer ForeignKey(`trade_signals.id`, nullable=True)
 - `trade_id`: Integer ForeignKey(`executed_trades.id`, nullable=True)
@@ -57,9 +57,12 @@ shared/src/shared/
 ### 2. `TradeSignal` (`trade_signals`)
 Расширенная модель торгового сигнала:
 - Базовые поля: `symbol`, `direction`, `status`, `entry_price`, `stop_loss`, `take_profit`, `confidence_score`.
-- Поля аудита и LLM:
-  - `llm_grade`: String(10) (`A`, `B`, `C`)
-  - `llm_analysis`: JSONB (вердикт, риски, теги, скор)
+- Новостные признаки и решение селектора (миграция `004_selector_and_news_features`):
+  - `news_features`: JSONB (`{"status": "unavailable"}`, пока модель новостей не подключена)
+  - `selector_score`: Float, `selector_rank`: Integer
+  - `selector_model_version`: Text (`stub` в Фазе 0)
+  - `decision_source`: Text (`auto` / `manual_override`)
+- Поля аудита:
   - `rejected_at`: Timestamp
   - `reject_reason`: String(100)
   - `reaction_time_seconds`: Integer
@@ -88,7 +91,8 @@ from shared.metrics import (
     CONFIDENCE_HISTOGRAM,
     REALIZED_PNL_USD,
     SCAN_DURATION_SECONDS,
-    LLM_REQUEST_DURATION_SECONDS,
+    NEWS_FILTER_DURATION_SECONDS,
+    NEWS_BYPASSED_TOTAL,
     RABBITMQ_QUEUE_MESSAGES,
     ACTIVE_POSITIONS_GAUGE,
     WINRATE_RATIO_GAUGE,
@@ -104,10 +108,10 @@ start_metrics_server(port=8011)
 ## События RabbitMQ (`shared.events`)
 
 Все события строго типизированы через Pydantic:
-- `SignalRawEvent`: сырой сигнал технического анализа (`signal-generator` → `llm-filter`).
-- `SignalCreatedEvent`: валидированный и обогащенный сигнал (`llm-filter` → `telegram-bot`).
-- `SignalApprovedEvent`: подтверждение входа в сделку (`telegram-bot` / `api-gateway` → `order-executor`).
-- `SignalRejectedEvent`: отклонение сигнала с причиной.
+- `SignalRawEvent` (`signal.raw`): кандидат технического анализа с `scan_id` (`signal-generator` → `news-filter`).
+- `SignalScoredEvent` (`signal.scored`): кандидат + `news_features`, `news_bypassed` (`news-filter` → `selector`).
+- `SignalSelectedEvent` (`signal.selected`): решение селектора — `selector_score`, `selector_rank`, `selector_model_version`, `size_factor`, `decision_source` (`selector` → `order-executor`; аварийный ручной путь `api-gateway` публикует его же с `decision_source="manual_override"`).
+- `SignalRejectedEvent`: отклонение сигнала с причиной (`rejected_by`: `selector`, `manual_override`).
 - `TradeExecutedEvent`: подтверждение открытия позиции.
 - `TradeClosedEvent`: факт закрытия позиции с итоговым PnL.
 - `ClosePositionCommand`: команда на принудительное закрытие позиции.

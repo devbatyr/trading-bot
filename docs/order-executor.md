@@ -27,7 +27,7 @@ docker run --env-file .env trading/order-executor:latest
 services/order-executor/src/order_executor/
 ├── main.py                # Точка входа, запуск consumer и metrics-сервера (порт 8012)
 ├── config.py              # Конфигурация риск-параметров и биржи
-├── consumer.py            # Обработчик событий RabbitMQ (signal.approved, position.close_request)
+├── consumer.py            # Обработчик событий RabbitMQ (signal.selected, position.close_request)
 ├── executor.py            # Исполнение ордеров на бирже (Binance Futures REST)
 ├── position_manager.py    # Smart Position Management (TP1, Breakeven, TP2, Trailing Stop, Time Exit)
 └── risk_manager.py        # Portfolio Risk Manager (лимиты, корреляция, Drawdown, динамический размер)
@@ -37,9 +37,11 @@ services/order-executor/src/order_executor/
 
 ## Логика работы
 
-### 1. Обработка подтвержденного сигнала (`signal.approved`)
+### 1. Обработка выбранного сигнала (`signal.selected`)
 ```
-signal.approved (RabbitMQ)
+signal.selected (RabbitMQ, от selector)
+       ↓
+PENDING → APPROVED (approved_by="auto"); просроченные и уже обработанные сигналы пропускаются
        ↓
 Загрузка сигнала из базы данных
        ↓
@@ -127,5 +129,5 @@ Portfolio Risk Manager: проверка лимитов и корреляций
 - `trade.closed` — закрытие позиции (полное, частичное или по стопу).
 
 **Потребляемые:**
-- `signal.approved` — входящий приказ на открытие сделки.
+- `signal.selected` — сигнал, выбранный селектором (`decision_source`: `auto` или `manual_override`).
 - `position.close_request` — запрос на закрытие позиции из API или Telegram.

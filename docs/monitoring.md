@@ -27,7 +27,7 @@
 │             │                       └────────────────┘             └────────────────┘  │
 │             │                                                                          │
 │             │                       ┌────────────────┐                                 │
-│             └──────────────────────►│   llm-filter   │                                 │
+│             └──────────────────────►│   news-filter  │                                 │
 │                                     │  (Порт 8015)   │                                 │
 │                                     └────────────────┘                                 │
 │                                                                                        │
@@ -51,7 +51,8 @@ Prometheus опрашивает сервисы по внутренним Cluster
 | `order-executor` | 8012 | `/metrics` | Активные позиции, реализованный PnL, использование депозита |
 | `signal-tracker` | 8013 | `/metrics` | Винрейт платформы, исходы сигналов (TP/SL/Neutral) |
 | `telegram-bot` | 8014 | `/metrics` | Выполненные команды бота, отправленные алерты |
-| `llm-filter` | 8015 | `/metrics` | Длительность инференса Ollama, Bypass rate, распределение грейдов |
+| `news-filter` | 8015 | `/metrics` | Время обработки сигнала, число и причины bypass |
+| `selector` | 8016 | `/metrics` | (каркас, метрики появятся в Фазе 3) |
 
 ---
 
@@ -68,8 +69,7 @@ Grafana автоматически импортирует дашборды из 
 
 ### 2. `Signal Quality` (UID: `signal-quality`)
 - **Распределение скоринга:** гистограмма Confluence Score алгоритмического сканера.
-- **Грейды сигналов:** круговая диаграмма соотношения грейдов A, B и C.
-- **Сходимость Алгоритма и LLM:** матрица согласованности оценок теханализа и вердиктов Ollama.
+- **Направление сигналов:** круговая диаграмма long / short.
 - **Матрица исходов (Outcome Matrix):** True Positives, False Positives, Missed Opportunities.
 
 ### 3. `System Health` (UID: `system-health`)
@@ -78,11 +78,12 @@ Grafana автоматически импортирует дашборды из 
 - **База данных PostgreSQL:** количество активных подключений в пуле.
 - **Доступность микросервисов:** статусы liveness/readiness всех подов.
 
-### 4. `LLM Filter Stats` (UID: `llm-filter-stats`)
-- **Время ответа Ollama (Latency):** перцентили p50, p90, p99 времени генерации `qwen3.5:9b`.
-- **Bypass Rate (%):** доля сигналов, пропущенных без LLM из-за недоступности сервера.
-- **Cache Hit Ratio (%):** процент запросов, закрытых семантическим кэшем Redis за 1 мс.
-- **Вердикты модели:** количество APPROVE, REJECT, ADJUST.
+### 4. `News Filter` (UID: `news-filter`)
+- **Время обработки:** среднее время обработки сигнала в `news-filter`.
+- **Bypassed:** число сигналов, прошедших без новостных признаков, и частота по причинам (сейчас все — `no_news_model`).
+
+### 5. `Selector` (UID: `selector`)
+Пустой каркас под метрики селектора (Фаза 3).
 
 ---
 
@@ -90,11 +91,12 @@ Grafana автоматически импортирует дашборды из 
 
 | Метрика | Тип | Назначение |
 |---------|-----|------------|
-| `trading_signals_total` | Counter | Общее количество сигналов (лейблы: `status`, `symbol`, `direction`, `grade`) |
+| `trading_signals_total` | Counter | Общее количество сигналов (лейблы: `status`, `symbol`, `direction`) |
 | `trading_confidence_score` | Histogram | Распределение уверенности сетапов (бакеты от 50 до 100) |
 | `trading_pnl_usd_total` | Counter | Реализованный финансовый результат в USD |
 | `trading_scan_duration_seconds` | Histogram | Время выполнения полного сканирования рынка |
-| `trading_llm_request_duration_seconds` | Histogram | Время ответа модели Ollama на один запрос |
+| `trading_news_filter_duration_seconds` | Histogram | Время обработки одного сигнала в news-filter |
+| `trading_news_bypassed_total` | Counter | Сигналы, пропущенные без новостных признаков (лейбл `reason`) |
 | `trading_rabbitmq_queue_messages` | Gauge | Количество непрочитанных сообщений в очередях |
 | `trading_active_positions` | Gauge | Количество текущих открытых позиций |
 | `trading_winrate_ratio` | Gauge | Доля успешных сделок (0.0 – 1.0) |

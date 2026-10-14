@@ -11,7 +11,7 @@
 # Скопировать пример переменных окружения
 cp .env.example .env
 ```
-В файле `.env` можно указать ключи Binance Futures (или оставить пустыми для работы в режиме `DRY_RUN=true`), токен Telegram-бота и адрес LLM-сервера (по умолчанию `http://192.168.1.20:11434`).
+В файле `.env` можно указать ключи Binance Futures (или оставить пустыми для работы в режиме `DRY_RUN=true`), токен Telegram-бота (аварийное ручное approve/reject включается `MANUAL_OVERRIDE_ENABLED=true`, по умолчанию выключено).
 
 ### 2. Запуск контейнеров
 ```bash
@@ -33,9 +33,10 @@ docker compose ps
 | **API Gateway** | `http://localhost:8000` | REST API, OpenAPI docs (`/docs`), метрики (`/metrics`) |
 | **RabbitMQ Management** | `http://localhost:15672` | Очереди сообщений (логин: `trading` / пароль: `trading`) |
 | **PostgreSQL** | `localhost:5432` | База данных (база: `trading`, пользователь: `trading`) |
-| **Redis** | `localhost:6379` | Кэш цен, семантический кэш LLM, настройки сессий |
+| **Redis** | `localhost:6379` | Кэш цен, настройки сессий |
 | **WebSocket Service** | `http://localhost:8001` | Трансляция live-тикера Binance Futures |
-| **LLM Filter** | Внутренний контейнер | Валидация сигналов через Ollama и новостной фон |
+| **News Filter** | Внутренний контейнер | `signal.raw` → `signal.scored` (новостные признаки; пока сквозной) |
+| **Selector** | Внутренний контейнер | `signal.scored` → `signal.selected` (пока заглушка: выбирает всех) |
 | **Signal Generator** | Внутренний контейнер | Сканер Top-30 пар, технический скоринг, свечные паттерны |
 | **Order Executor** | Внутренний контейнер | Исполнение ордеров, частичный TP/SL, риск-менеджмент |
 | **Signal Tracker** | Внутренний контейнер | Определение исходов сделок и матрица обратной связи |
@@ -74,7 +75,7 @@ docker compose logs -f
 
 # Логи конкретного сервиса
 docker compose logs -f telegram-bot
-docker compose logs -f llm-filter
+docker compose logs -f news-filter selector
 docker compose logs -f order-executor
 docker compose logs -f signal-generator
 ```
@@ -132,9 +133,20 @@ alembic upgrade head
 ## Проверка торгового цикла в Telegram
 
 1. Запустите сканирование рынка: `/scan`.
-2. В Telegram придет карточка сетапа с бейджем грейда (A или B) и вердиктом LLM.
-3. Нажмите `✅ Approve` — откроется позиция (в режиме `DRY_RUN` виртуально, с записью в `executed_trades`).
+2. Сигнал сам пройдёт `news-filter → selector → order-executor`: откроется позиция (в режиме `DRY_RUN` виртуально, с записью в `executed_trades`), в Telegram придёт информационная карточка «Открыта сделка». Ничего подтверждать не нужно.
 4. Нажмите `/positions` — бот отобразит активные позиции с динамическим PnL и кнопками частичного/полного закрытия.
 5. Нажмите `🔒 Close` — появится клавиатура выбора причины закрытия (`Фиксация прибыли`, `Сокращение риска` и др.), после чего действие запишется в таблицу аудита `trader_actions`.
 6. Проверьте графики аналитики: `/analytics` (3-панельный темный график).
-7. Настройте параметры бота: `/settings` (инлайн-кнопки переключения риска 1/2/3% и фильтров).
+7. Настройте параметры бота: `/settings` (инлайн-кнопки риска 1/2/3%).
+8. Остановить открытие новых сделок: `/pause`, вернуть: `/resume`.
+
+## Тесты
+
+```bash
+pip install -e shared pytest fastapi uvicorn httpx pandas numpy pandas-ta scipy apscheduler python-telegram-bot
+python -m pytest tests -q   # SQLite, без внешних сервисов
+```
+
+## Чистый старт данных
+
+`scripts/reset_trading_data.sh` очищает `trade_signals`, `signal_outcomes`, `trader_actions`, `executed_trades`, `calibration_logs`. Требует `DATABASE_URL` и явного подтверждения (ввод имени БД или `--confirm <имя>`); `--print-only` только показывает SQL.
