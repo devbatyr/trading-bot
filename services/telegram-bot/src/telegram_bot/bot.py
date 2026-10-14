@@ -211,7 +211,7 @@ class TradingTelegramBot:
             BotCommand("status", "💰 Баланс + режим работы"),
             BotCommand("mode", "🔧 Режим: active / quiet"),
             BotCommand("pause", "⏸ Пауза: новые сделки не открываются (QUIET)"),
-            BotCommand("resume", "▶️ Возобновить работу (ACTIVE)"),
+            BotCommand("resume", "▶️ Снять паузу, режим по расписанию"),
             BotCommand("selector", "🎯 Статус модели-селектора"),
             BotCommand("scan", "🔍 Запустить сканирование рынка"),
             BotCommand("signals", "📡 Ожидающие сигналы (список)"),
@@ -1056,14 +1056,29 @@ class TradingTelegramBot:
             await update.message.reply_text(f"❌ Error: {e}")
 
     async def cmd_resume(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle /resume — switch to ACTIVE."""
+        """Handle /resume — remove the manual override; the mode follows the session schedule again."""
         self._ensure_chat_id(update)
         try:
-            data = await self._set_mode("active")
+            async with httpx.AsyncClient() as client:
+                response = await client.post(f"{self.api_base_url}/api/v1/mode/resume")
+                response.raise_for_status()
+                data = response.json()
+
             if data.get("mode") == "active":
-                await update.message.reply_text("▶️ ACTIVE: сканирование и автоматическое открытие сделок возобновлены.")
+                await update.message.reply_text(
+                    "▶️ Ручной режим снят. Сейчас сессия: ACTIVE, дальше режим идёт по расписанию."
+                )
             else:
-                await update.message.reply_text("❌ Failed to resume")
+                start = data.get("next_session_start") or ""
+                try:
+                    from datetime import datetime
+                    start = datetime.fromisoformat(start).strftime("%d.%m %H:%M")
+                except ValueError:
+                    pass
+                await update.message.reply_text(
+                    f"▶️ Ручной режим снят. Вне сессии: режим по расписанию QUIET до {start} "
+                    f"({data.get('timezone', '')}). Новые сделки откроются с началом сессии."
+                )
         except Exception as e:
             await update.message.reply_text(f"❌ Error: {e}")
 

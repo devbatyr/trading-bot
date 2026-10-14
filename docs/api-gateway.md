@@ -79,6 +79,7 @@ services/api-gateway/src/api_gateway/
     "until": "2026-09-28T18:00:00Z"
   }
   ```
+- `POST /api/v1/mode/resume` — снять ручной override и вернуть режим по расписанию; ответ содержит `mode`, `next_session_start` (если сейчас QUIET) и `timezone`.
 
 ### 5. Бэктестинг и Аналитика (`/api/v1/stats`)
 - `GET /api/v1/stats/summary` — общая финансовая сводка.
