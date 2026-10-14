@@ -7,6 +7,7 @@ from enum import Enum as PyEnum
 from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from shared.models.base import Base
@@ -88,9 +89,14 @@ class TradeSignal(Base):
     reject_reason: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     reaction_time_seconds: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
-    # LLM filter enrichment
-    llm_grade: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # A, B, C
-    llm_analysis: Mapped[Optional[dict]] = mapped_column(JSON, default=dict, nullable=True)
+    # News-filter features (typed probabilities or {"status": "unavailable"})
+    news_features: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+
+    # Selector decision audit
+    selector_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    selector_rank: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    selector_model_version: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    decision_source: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # auto / manual_override
 
     # Relations
     executed_trade_id: Mapped[Optional[int]] = mapped_column(
