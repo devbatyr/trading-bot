@@ -145,3 +145,14 @@ services:
       limits:
         memory: "512Mi"
         cpu: "500m"
+
+  selector:
+    enabled: true
+    replicas: 1
+    resources:
+      requests:
+        memory: "256Mi"
+        cpu: "200m"
+      limits:
+        memory: "512Mi"
+        cpu: "500m"

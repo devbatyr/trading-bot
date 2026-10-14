@@ -1,0 +1,36 @@
+{{- if .Values.services.selector.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: selector
+  labels:
+    app: selector
+    {{- include "trading-platform.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.services.selector.replicas }}
+  selector:
+    matchLabels:
+      app: selector
+  template:
+    metadata:
+      labels:
+        app: selector
+    spec:
+      containers:
+        - name: selector
+          image: "{{ .Values.image.repository }}/selector:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: trading-config
+            - secretRef:
+                name: database-secret
+            - secretRef:
+                name: rabbitmq-secret
+            - secretRef:
+                name: redis-secret
+            - secretRef:
+                name: trading-secrets
+          resources:
+            {{- toYaml .Values.services.selector.resources | nindent 12 }}
+{{- end }}

@@ -67,3 +67,17 @@ spec:
       port: 8015
       targetPort: 8015
   type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: selector
+  namespace: trading
+spec:
+  selector:
+    app: selector
+  ports:
+    - name: metrics
+      port: 8016
+      targetPort: 8016
+  type: ClusterIP

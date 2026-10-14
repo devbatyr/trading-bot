@@ -9,6 +9,7 @@ SERVICES=(
   "telegram-bot"
   "websocket-service"
   "news-filter"
+  "selector"
 )
 
 REGISTRY="localhost:5000/trading"
