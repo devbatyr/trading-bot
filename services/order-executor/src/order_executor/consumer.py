@@ -1,14 +1,16 @@
 """RabbitMQ consumer for order executor."""
 
+from datetime import datetime
 from typing import Any
 
+from shared.database import get_db
 from shared.events import (
-    SignalApprovedEvent,
     TradeExecutedEvent,
     ClosePositionRequest,
     TradeClosedEvent,
 )
 from shared.logger import get_logger
+from shared.models import SignalStatus, TradeSignal
 from shared.mq import RabbitMQClient, ROUTING_KEY_TRADE_EXECUTED, ROUTING_KEY_TRADE_CLOSED
 
 from order_executor.executor import OrderExecutor
@@ -16,14 +18,54 @@ from order_executor.executor import OrderExecutor
 logger = get_logger(__name__)
 
 
-async def handle_signal_approved(body: dict[str, Any], mq_client: RabbitMQClient) -> None:
-    """Handle signal approved event."""
-    logger.info("Received signal approved", signal_id=body.get("signal_id"))
+def _accept_selected_signal(signal_id: int, decision_source: str) -> bool:
+    """Move a selected signal PENDING -> APPROVED (approved_by="auto") before execution.
+
+    Guards against redelivery and stale signals: only a PENDING, non-expired signal is accepted.
+    A signal already APPROVED is accepted only on the manual-override path, where api-gateway
+    has done the transition itself.
+    """
+    with get_db() as db:
+        signal = db.query(TradeSignal).filter(TradeSignal.id == signal_id).first()
+        if not signal:
+            logger.error("Selected signal not found", signal_id=signal_id)
+            return False
+
+        if signal.status == SignalStatus.APPROVED.value and decision_source == "manual_override":
+            return True
+
+        if signal.status != SignalStatus.PENDING.value:
+            logger.warning(
+                "Selected signal is not pending, skipping",
+                signal_id=signal_id,
+                status=signal.status,
+            )
+            return False
+
+        now = datetime.utcnow()
+        if signal.expires_at and signal.expires_at <= now:
+            logger.warning("Selected signal already expired, skipping", signal_id=signal_id)
+            return False
+
+        signal.status = SignalStatus.APPROVED.value
+        signal.approved_at = now
+        signal.decision_source = signal.decision_source or decision_source
+        db.commit()
+        logger.info("Signal accepted for execution", signal_id=signal_id, approved_by="auto")
+        return True
+
+
+async def handle_signal_selected(body: dict[str, Any], mq_client: RabbitMQClient) -> None:
+    """Handle signal selected event: accept it, run it through the risk manager and execute."""
+    logger.info("Received signal selected", signal_id=body.get("signal_id"))
 
     try:
         signal_id = body.get("signal_id")
         if not signal_id:
             logger.error("No signal_id in event")
+            return
+
+        if not _accept_selected_signal(signal_id, body.get("decision_source") or "auto"):
             return
 
         executor = OrderExecutor()
@@ -47,7 +89,7 @@ async def handle_signal_approved(body: dict[str, Any], mq_client: RabbitMQClient
             logger.info("Trade executed event published", trade_id=trade.id)
 
     except Exception as e:
-        logger.error("Failed to handle signal approved", error=str(e))
+        logger.error("Failed to handle signal selected", error=str(e))
 
 
 async def handle_close_request(body: dict[str, Any], mq_client: RabbitMQClient) -> None:

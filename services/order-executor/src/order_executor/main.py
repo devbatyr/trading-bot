@@ -8,11 +8,11 @@ from shared.database import init_db
 from shared.logger import get_logger, setup_logging
 from shared.mq import (
     get_rabbitmq_client,
-    QUEUE_SIGNAL_APPROVED,
+    QUEUE_SIGNAL_SELECTED,
     QUEUE_POSITION_CLOSE,
 )
 
-from order_executor.consumer import handle_signal_approved, handle_close_request
+from order_executor.consumer import handle_signal_selected, handle_close_request
 
 logger = get_logger(__name__)
 
@@ -34,8 +34,8 @@ async def main():
 
     # Subscribe to queues
     await mq_client.subscribe(
-        QUEUE_SIGNAL_APPROVED,
-        lambda body: handle_signal_approved(body, mq_client),
+        QUEUE_SIGNAL_SELECTED,
+        lambda body: handle_signal_selected(body, mq_client),
     )
     await mq_client.subscribe(
         QUEUE_POSITION_CLOSE,
