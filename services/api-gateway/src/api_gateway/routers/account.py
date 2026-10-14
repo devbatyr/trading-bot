@@ -1,5 +1,7 @@
 """Account router."""
 
+import asyncio
+
 from fastapi import APIRouter
 from pydantic import BaseModel
 from typing import Optional
@@ -41,7 +43,7 @@ async def get_account_status():
     exchange = BinanceFuturesClient()
 
     try:
-        balance = exchange.get_account_balance("USDT")
+        balance = await asyncio.to_thread(exchange.get_account_balance, "USDT")
         return AccountStatus(
             asset=balance["asset"],
             wallet_balance=balance["wallet_balance"],
@@ -91,7 +93,7 @@ async def get_exchange_info():
     exchange = BinanceFuturesClient()
 
     try:
-        info = exchange.get_exchange_info()
+        info = await asyncio.to_thread(exchange.get_exchange_info)
         return {
             "timezone": info.get("timezone"),
             "server_time": info.get("serverTime"),

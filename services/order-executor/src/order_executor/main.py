@@ -12,7 +12,7 @@ from shared.mq import (
     QUEUE_POSITION_CLOSE,
 )
 
-from order_executor.consumer import handle_signal_selected, handle_close_request
+from order_executor.consumer import EXECUTION_LOCK, handle_signal_selected, handle_close_request
 
 logger = get_logger(__name__)
 
@@ -64,7 +64,8 @@ async def main():
         logger.info("Smart Position Manager background worker started (10s interval)")
         while not shutdown_event.is_set():
             try:
-                events = pos_mgr.manage_positions(mq_client)
+                async with EXECUTION_LOCK:
+                    events = await asyncio.to_thread(pos_mgr.manage_positions, mq_client)
                 if events:
                     logger.info("Smart position manager executed actions", count=len(events), events=events)
 

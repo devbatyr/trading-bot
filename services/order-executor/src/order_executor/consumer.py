@@ -1,5 +1,6 @@
 """RabbitMQ consumer for order executor."""
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
@@ -16,6 +17,11 @@ from shared.mq import RabbitMQClient, ROUTING_KEY_TRADE_EXECUTED, ROUTING_KEY_TR
 from order_executor.executor import OrderExecutor
 
 logger = get_logger(__name__)
+
+# Blocking exchange/DB work runs in a worker thread so the event loop (RabbitMQ heartbeats) stays alive.
+# Executions, closes and position management must not interleave (risk checks read shared DB state),
+# so they share one lock; this keeps the serialisation the blocking loop used to give implicitly.
+EXECUTION_LOCK = asyncio.Lock()
 
 
 def _accept_selected_signal(signal_id: int, decision_source: str) -> bool:
@@ -69,7 +75,8 @@ async def handle_signal_selected(body: dict[str, Any], mq_client: RabbitMQClient
             return
 
         executor = OrderExecutor()
-        trade = executor.execute_signal(signal_id)
+        async with EXECUTION_LOCK:
+            trade = await asyncio.to_thread(executor.execute_signal, signal_id)
 
         if trade:
             # Publish trade executed event
@@ -107,12 +114,14 @@ async def handle_close_request(body: dict[str, Any], mq_client: RabbitMQClient) 
         manually_closed = body.get("manually_closed", True)
 
         executor = OrderExecutor()
-        result = executor.close_position(
-            trade_id=trade_id,
-            close_reason=close_reason,
-            closed_by_user_id=closed_by_user_id,
-            manually_closed=manually_closed,
-        )
+        async with EXECUTION_LOCK:
+            result = await asyncio.to_thread(
+                executor.close_position,
+                trade_id=trade_id,
+                close_reason=close_reason,
+                closed_by_user_id=closed_by_user_id,
+                manually_closed=manually_closed,
+            )
 
         if result:
             # Publish trade closed event

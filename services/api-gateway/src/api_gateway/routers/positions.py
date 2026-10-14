@@ -1,5 +1,6 @@
 """Positions router."""
 
+import asyncio
 from datetime import datetime
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -87,7 +88,7 @@ async def list_open_positions(db: DBDep):
         margin = notional / pos.leverage if pos.leverage else notional
 
         try:
-            current_price = exchange.get_ticker_price(pos.symbol)
+            current_price = await asyncio.to_thread(exchange.get_ticker_price, pos.symbol)
             if pos.direction == "long":
                 unrealized_pnl_percent = (
                     (current_price - pos.entry_price) / pos.entry_price * 100 * pos.leverage
@@ -142,7 +143,7 @@ async def close_position(trade_id: int, db: DBDep, request: Optional[ClosePositi
     current_price = None
     unrealized_pnl = None
     try:
-        current_price = client.get_ticker_price(trade.symbol)
+        current_price = await asyncio.to_thread(client.get_ticker_price, trade.symbol)
         qty = float(trade.entry_quantity or 0.0)
         if trade.direction == "long":
             unrealized_pnl = (current_price - trade.entry_price) * qty

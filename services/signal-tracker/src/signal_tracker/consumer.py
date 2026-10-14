@@ -1,5 +1,6 @@
 """RabbitMQ consumer for signal tracker."""
 
+import asyncio
 from typing import Any
 
 from shared.events import SignalsResolvedEvent
@@ -17,7 +18,7 @@ async def handle_resolve_trigger(body: dict[str, Any], mq_client: RabbitMQClient
 
     try:
         resolver = SignalResolver()
-        results = resolver.resolve_all()
+        results = await asyncio.to_thread(resolver.resolve_all)
 
         if results:
             # Count outcomes

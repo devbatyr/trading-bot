@@ -1,5 +1,6 @@
 """Statistics router."""
 
+import asyncio
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 from sqlalchemy import func
@@ -218,7 +219,8 @@ async def run_backtest(request: BacktestRequest):
     try:
         from api_gateway.backtest.engine import BacktestEngine
         engine = BacktestEngine()
-        result = engine.run(
+        result = await asyncio.to_thread(
+            engine.run,
             symbol=request.symbol,
             days=request.days,
             timeframe=request.timeframe,
