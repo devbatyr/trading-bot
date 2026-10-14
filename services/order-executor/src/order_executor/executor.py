@@ -77,9 +77,15 @@ class OrderExecutor:
             # Fallback to minimum size
             return 0.001
 
-    def execute_signal(self, signal_id: int) -> Optional[ExecutedTrade]:
+    def execute_signal(self, signal_id: int, size_factor: float = 1.0) -> Optional[ExecutedTrade]:
         """Execute a signal: entry + SL + TP orders. On None, ``last_failure`` tells why (if known)."""
         self.last_failure = None
+        # size_factor from the selector scales the position DOWN after the risk manager; > 1 is clamped to 1 so the
+        # resulting risk never exceeds risk_per_trade.
+        if size_factor is None or size_factor != size_factor or size_factor <= 0:
+            self.last_failure = ("selector", f"invalid size_factor {size_factor!r}")
+            return None
+        size_factor = min(size_factor, 1.0)
         try:
             with get_db() as db:
                 signal = db.query(TradeSignal).filter(
@@ -129,7 +135,7 @@ class OrderExecutor:
                     self.last_failure = ("risk_manager", str(rejection_reason))
                     return None
 
-                position_size = round(raw_position_size * size_multiplier, 4)
+                position_size = round(raw_position_size * size_multiplier * size_factor, 4)
 
                 # Set leverage
                 try:

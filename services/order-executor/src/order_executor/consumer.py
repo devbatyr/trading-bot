@@ -129,7 +129,7 @@ async def handle_signal_selected(body: dict[str, Any], mq_client: RabbitMQClient
 
         executor = OrderExecutor()
         async with EXECUTION_LOCK:
-            trade = await asyncio.to_thread(executor.execute_signal, signal_id)
+            trade = await asyncio.to_thread(executor.execute_signal, signal_id, body.get("size_factor", 1.0))
 
         if trade:
             # Publish trade executed event

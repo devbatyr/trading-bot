@@ -30,7 +30,7 @@ async def main() -> None:
 
     await mq_client.subscribe(
         QUEUE_SIGNAL_SCORED,
-        lambda body: handle_scored_signal(body, mq_client),
+        lambda body: handle_scored_signal(body, mq_client, config),
     )
     logger.info("Subscribed to scored signals queue", queue=QUEUE_SIGNAL_SCORED)
 
