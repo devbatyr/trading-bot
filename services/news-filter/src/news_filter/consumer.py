@@ -1,7 +1,7 @@
-"""RabbitMQ consumer: signal.raw -> news features -> signal.scored.
+"""RabbitMQ consumer: signal.raw -> news features (Nimble) -> signal.scored.
 
-Phase 0: pass-through. No news model is connected yet (Nimble arrives in ROADMAP phase 1), so every
-candidate is published with ``news_features={"status": "unavailable"}`` and ``news_bypassed=True``.
+Nimble unavailable / unusable answer -> news_features={"status": "unavailable"}, news_bypassed=true; the pipeline
+never waits on it for more than the client timeout (and a circuit breaker skips it while it is down).
 """
 
 import time
@@ -13,22 +13,20 @@ from shared.logger import get_logger
 from shared.models import TradeSignal
 from shared.mq import RabbitMQClient, ROUTING_KEY_SIGNAL_SCORED
 
+from news_filter.service import NewsFilterService
+
 logger = get_logger(__name__)
 
-NEWS_UNAVAILABLE: dict[str, Any] = {"status": "unavailable"}
 
-
-async def handle_raw_signal(body: dict[str, Any], mq_client: RabbitMQClient) -> None:
+async def handle_raw_signal(body: dict[str, Any], mq_client: RabbitMQClient, service: NewsFilterService) -> None:
     """Process incoming raw signal and publish SignalScoredEvent."""
     signal_id = body.get("signal_id")
     symbol = body.get("symbol", "UNKNOWN")
     logger.info("Processing raw signal in news filter", signal_id=signal_id, symbol=symbol)
 
     t0 = time.time()
-    news_features = dict(NEWS_UNAVAILABLE)
-    news_bypassed = True
+    news_features, news_bypassed, news_block = await service.score(body)
 
-    # Persist features on the signal row
     if signal_id:
         try:
             with get_db() as db:
@@ -56,15 +54,28 @@ async def handle_raw_signal(body: dict[str, Any], mq_client: RabbitMQClient) -> 
         confluences=body.get("confluences"),
         news_features=news_features,
         news_bypassed=news_bypassed,
+        news_block=news_block,
         scan_id=body.get("scan_id"),
     )
     await mq_client.publish(ROUTING_KEY_SIGNAL_SCORED, event)
 
     try:
-        from shared.metrics import NEWS_FILTER_DURATION_SECONDS, NEWS_BYPASSED_TOTAL
+        from shared.metrics import (
+            NEWS_ADVERSE_EVENT_PROBABILITY,
+            NEWS_BLOCK_TOTAL,
+            NEWS_BYPASSED_TOTAL,
+            NEWS_FILTER_DURATION_SECONDS,
+            NEWS_PROCESSED_TOTAL,
+        )
+
         NEWS_FILTER_DURATION_SECONDS.observe(time.time() - t0)
+        NEWS_PROCESSED_TOTAL.labels(status=news_features.get("status", "unavailable")).inc()
         if news_bypassed:
-            NEWS_BYPASSED_TOTAL.labels(reason="no_news_model").inc()
+            NEWS_BYPASSED_TOTAL.labels(reason="nimble_unavailable").inc()
+        else:
+            NEWS_ADVERSE_EVENT_PROBABILITY.observe(news_features["adverse_event_p"])
+        if news_block:
+            NEWS_BLOCK_TOTAL.inc()
     except Exception:
         pass
 
@@ -72,5 +83,8 @@ async def handle_raw_signal(body: dict[str, Any], mq_client: RabbitMQClient) -> 
         "Published SignalScoredEvent",
         signal_id=signal_id,
         symbol=symbol,
+        status=news_features.get("status"),
         news_bypassed=news_bypassed,
+        news_block=news_block,
+        adverse_event_p=news_features.get("adverse_event_p"),
     )
