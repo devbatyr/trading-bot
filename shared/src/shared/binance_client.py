@@ -35,6 +35,16 @@ class BinanceFuturesClient:
 
     def get_account_balance(self, asset: str = "USDT") -> dict:
         """Get account balance for specific asset."""
+        config = get_config()
+        if config.dry_run and not self.api_key:
+            # DRY_RUN without API keys: simulated paper account, no exchange call
+            return {
+                "asset": asset,
+                "wallet_balance": config.paper_balance,
+                "available_balance": config.paper_balance,
+                "unrealized_pnl": 0.0,
+                "margin_balance": config.paper_balance,
+            }
         try:
             account = self.client.futures_account()
             for balance in account["assets"]:
@@ -185,6 +195,9 @@ class BinanceFuturesClient:
 
     def set_leverage(self, symbol: str, leverage: int) -> dict:
         """Set leverage for symbol."""
+        if get_config().dry_run:
+            logger.info("DRY RUN: set leverage", symbol=symbol, leverage=leverage)
+            return {"symbol": symbol, "leverage": leverage}
         try:
             result = self.client.futures_change_leverage(
                 symbol=symbol,
