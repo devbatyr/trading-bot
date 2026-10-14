@@ -76,8 +76,7 @@ services:
       RESOLVE_INTERVAL_MINUTES: ${RESOLVE_INTERVAL_MINUTES:-30}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       OLLAMA_URL: ${OLLAMA_URL:-http://192.168.1.20:11434}
-      LLM_MODEL: ${LLM_MODEL:-qwen3.5:9b}
-      LLM_ENABLED: ${LLM_ENABLED:-true}
+      MANUAL_OVERRIDE_ENABLED: ${MANUAL_OVERRIDE_ENABLED:-false}
     depends_on:
       postgres:
         condition: service_healthy

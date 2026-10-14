@@ -32,8 +32,5 @@ data:
   LOG_LEVEL: {{ .Values.global.logLevel | quote }}
   JSON_LOGS: {{ .Values.global.jsonLogs | quote }}
 
-  LLM_ENABLED: {{ .Values.llm.enabled | quote }}
   OLLAMA_URL: {{ .Values.llm.url | quote }}
-  LLM_MODEL: {{ .Values.llm.model | quote }}
-  LLM_TIMEOUT_SECONDS: {{ .Values.llm.timeoutSeconds | quote }}
-  LLM_MIN_GRADE_FOR_TELEGRAM: {{ .Values.llm.minGradeForTelegram | quote }}
+  MANUAL_OVERRIDE_ENABLED: {{ .Values.manualOverride.enabled | quote }}

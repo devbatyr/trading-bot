@@ -34,11 +34,11 @@ secrets:
     allowedUsernames: ""
 
 llm:
-  enabled: true
   url: "http://192.168.1.20:11434"
-  model: "qwen3.5:9b"
-  timeoutSeconds: "15.0"
-  minGradeForTelegram: "B"
+
+# Emergency manual approve/reject in api-gateway (403 when false)
+manualOverride:
+  enabled: false
 
 database:
   host: "postgres"
