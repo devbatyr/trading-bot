@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from shared.binance_client import BinanceFuturesClient
+from shared.timeutil import to_naive_utc
 from shared.config import get_config
 from shared.database import get_db
 from shared.logger import get_logger
@@ -247,7 +248,7 @@ class SmartPositionManager:
                     # -------------------------------------------------------------
                     # 5. Time-Based Exit (Stagnant for >= 2 hours with < 0.3% move)
                     # -------------------------------------------------------------
-                    opened_time = trade.entry_filled_at or trade.opened_at
+                    opened_time = to_naive_utc(trade.entry_filled_at or trade.opened_at)
                     if opened_time:
                         elapsed_seconds = (now_utc - opened_time).total_seconds()
                         move_pct = abs(current_price - entry) / entry

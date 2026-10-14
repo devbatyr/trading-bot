@@ -1,0 +1,52 @@
+"""DB datetimes (timestamptz -> aware) must be usable with naive utcnow() arithmetic."""
+
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+
+def test_to_naive_utc():
+    from shared.timeutil import to_naive_utc
+
+    assert to_naive_utc(None) is None
+    naive = datetime(2026, 10, 14, 12, 0)
+    assert to_naive_utc(naive) == naive
+    almaty = datetime(2026, 10, 14, 17, 0, tzinfo=ZoneInfo("Asia/Almaty"))
+    assert to_naive_utc(almaty) == naive
+
+
+def test_to_epoch_seconds_treats_naive_as_utc():
+    from shared.timeutil import to_epoch_seconds
+
+    naive = datetime(2026, 10, 14, 12, 0)
+    assert to_epoch_seconds(naive) == naive.replace(tzinfo=timezone.utc).timestamp()
+    assert to_epoch_seconds(naive.replace(tzinfo=timezone.utc)) == to_epoch_seconds(naive)
+
+
+def test_resolver_window_uses_utc_for_aware_created_at():
+    from unittest.mock import MagicMock
+    from signal_tracker.resolver import SignalResolver
+
+    created = datetime(2026, 10, 14, 12, 0, tzinfo=timezone.utc)
+    start_ms = int(created.timestamp() * 1000)
+    ex = MagicMock()
+    ex.get_klines.return_value = [{"open_time": start_ms, "close_time": start_ms + 900_000, "open": 100, "high": 101, "low": 99, "close": 100}]
+    sig = MagicMock(id=1, symbol="X", direction="long", entry_price=100.0, take_profit=105.0, stop_loss=95.0, created_at=created)
+    assert SignalResolver(exchange=ex).resolve_signal(sig) is not None  # candle is inside the window
+
+
+def test_time_based_exit_math_with_aware_entry_time():
+    """position_manager: (now_utc - opened_time) used to raise TypeError for timestamptz values."""
+    from shared.timeutil import to_naive_utc, utcnow_naive
+
+    opened = datetime.now(timezone.utc) - timedelta(hours=3)
+    assert (utcnow_naive() - to_naive_utc(opened)).total_seconds() >= 3 * 3600 - 5
+
+
+def test_analytics_chart_accepts_mixed_aware_and_naive():
+    from telegram_bot.charts import generate_analytics_chart
+
+    aware = datetime.now(timezone.utc)
+    trades = [{"symbol": "ETHUSDT", "realized_pnl_percent": 1.0, "closed_at": aware}]
+    outcomes = [{"symbol": "ETHUSDT", "pnl_pct": -0.5, "outcome": "sl_hit", "resolved_at": datetime.utcnow()},
+                {"symbol": "SOLUSDT", "pnl_pct": 0.5, "outcome": "tp_hit"}]
+    assert generate_analytics_chart(trades, outcomes)

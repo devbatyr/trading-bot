@@ -1,6 +1,6 @@
 """Signals router."""
 
-from datetime import datetime, timezone
+from datetime import datetime
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import func
@@ -14,6 +14,7 @@ from shared.models import (
 )
 from shared.config import get_config
 from shared.logger import get_logger
+from shared.timeutil import to_naive_utc
 from api_gateway.deps import DBDep
 from api_gateway.mq import publish_signal_selected_manual, publish_signal_rejected, publish_trigger_scan
 
@@ -194,9 +195,7 @@ async def approve_signal(
     now = datetime.utcnow()
     reaction_time = None
     if signal.created_at:
-        created_at = signal.created_at
-        if created_at.tzinfo is not None:
-            created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)
+        created_at = to_naive_utc(signal.created_at)
         reaction_time = max(0, int((now - created_at).total_seconds()))
 
     user_id = request.telegram_user_id if request else None
@@ -269,9 +268,7 @@ async def reject_signal(
     now = datetime.utcnow()
     reaction_time = None
     if signal.created_at:
-        created_at = signal.created_at
-        if created_at.tzinfo is not None:
-            created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)
+        created_at = to_naive_utc(signal.created_at)
         reaction_time = max(0, int((now - created_at).total_seconds()))
 
     reject_reason = request.reject_reason if request else None

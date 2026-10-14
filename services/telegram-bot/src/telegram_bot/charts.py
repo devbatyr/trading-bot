@@ -10,6 +10,8 @@ import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import numpy as np
 
+from shared.timeutil import to_naive_utc
+
 
 def generate_analytics_chart(trades: list[dict[str, Any]], outcomes: list[dict[str, Any]]) -> bytes:
     """
@@ -38,14 +40,14 @@ def generate_analytics_chart(trades: list[dict[str, Any]], outcomes: list[dict[s
     events = []
     for o in outcomes:
         pnl = o.get("pnl_pct", 0.0)
-        dt = o.get("resolved_at") or datetime.utcnow()
+        dt = to_naive_utc(o.get("resolved_at")) or datetime.utcnow()
         sym = o.get("symbol", "UNKNOWN")
         outcome = o.get("outcome", "neutral")
         events.append({"dt": dt, "pnl": pnl, "symbol": sym, "outcome": outcome})
 
     for t in trades:
         pnl = t.get("realized_pnl_percent") or (t.get("realized_pnl", 0.0) * 10)
-        dt = t.get("closed_at") or t.get("opened_at") or datetime.utcnow()
+        dt = to_naive_utc(t.get("closed_at") or t.get("opened_at")) or datetime.utcnow()
         sym = t.get("symbol", "UNKNOWN")
         outcome = "tp_hit" if pnl > 0 else ("sl_hit" if pnl < 0 else "neutral")
         events.append({"dt": dt, "pnl": pnl, "symbol": sym, "outcome": outcome})

@@ -1,7 +1,7 @@
 """RabbitMQ consumer for order executor."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from shared.database import get_db
@@ -14,6 +14,7 @@ from shared.events import (
 from shared.logger import get_logger
 from shared.models import SignalStatus, TradeSignal
 from shared.session_mode import get_current_mode
+from shared.timeutil import to_naive_utc
 from shared.mq import (
     RabbitMQClient,
     ROUTING_KEY_SIGNAL_REJECTED,
@@ -56,10 +57,7 @@ def _accept_selected_signal(signal_id: int, decision_source: str) -> bool:
             return False
 
         now = datetime.utcnow()
-        # Postgres columns created by migration 001 are timestamptz, the model says naive UTC
-        expires_at = signal.expires_at
-        if expires_at is not None and expires_at.tzinfo is not None:
-            expires_at = expires_at.astimezone(timezone.utc).replace(tzinfo=None)
+        expires_at = to_naive_utc(signal.expires_at)
         if expires_at and expires_at <= now:
             logger.warning("Selected signal already expired, skipping", signal_id=signal_id)
             return False

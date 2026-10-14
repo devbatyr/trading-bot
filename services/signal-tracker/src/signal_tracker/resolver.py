@@ -8,6 +8,7 @@ from shared.binance_client import BinanceFuturesClient
 from shared.config import get_config
 from shared.database import get_db
 from shared.logger import get_logger
+from shared.timeutil import to_epoch_seconds
 from shared.models import (
     TradeSignal,
     SignalStatus,
@@ -77,8 +78,8 @@ class SignalResolver:
             window_hours = 4  # Default window
 
             # Calculate time range
-            end_time = signal.created_at.timestamp() * 1000 + (window_hours * 3600 * 1000)
-            start_time = signal.created_at.timestamp() * 1000
+            start_time = to_epoch_seconds(signal.created_at) * 1000
+            end_time = start_time + (window_hours * 3600 * 1000)
 
             # Get klines
             klines = self.exchange.get_klines(
