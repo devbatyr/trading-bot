@@ -1206,9 +1206,15 @@ class TradingTelegramBot:
                         f"Selector: {sig.selector_model_version or 'n/a'} (score {score}, "
                         f"source {sig.decision_source or 'n/a'})\n"
                     )
-                    news_status = (sig.news_features or {}).get("status")
-                    if news_status == "unavailable":
-                        text += "News: unavailable\n"
+                    nf = sig.news_features or {}
+                    if nf.get("status") == "unavailable":
+                        text += "News: unavailable (reduced size)\n"
+                    elif nf.get("status") in ("ok", "partial"):
+                        regime = (nf.get("market_regime") or {}).get("top", "n/a")
+                        text += (
+                            f"News: adverse p={nf.get('adverse_event_p', 0):.2f}, "
+                            f"bias {nf.get('direction_bias', {}).get('top', 'n/a')}, regime {regime}\n"
+                        )
         except Exception as e:
             logger.warning("Could not load selector details for notification", error=str(e))
 

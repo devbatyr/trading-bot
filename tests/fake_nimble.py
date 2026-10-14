@@ -6,8 +6,11 @@ It proves our plumbing, NOT the model's quality. Usage:  python tests/fake_nimbl
 
 import argparse
 import json
+import os
 import re
 import time
+from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ADVERSE = [
@@ -68,6 +71,20 @@ def answer(request: dict) -> dict:
     return {"answers": out}
 
 
+def cryptopanic_payload(currencies: str | None) -> dict:
+    """Fake CryptoPanic feed. FAKE_HACK_ASSETS=ETH,SOL -> a hack headline for those assets, noise for the rest."""
+    hack_assets = {a.strip().upper() for a in os.environ.get("FAKE_HACK_ASSETS", "").split(",") if a.strip()}
+    now = datetime.now(timezone.utc).isoformat()
+    asset = (currencies or "").upper()
+    if asset and asset in hack_assets:
+        title = f"{asset} protocol hacked: attacker drained $120M from the bridge"
+    elif asset:
+        title = f"{asset} trading volume steady, no notable developments"
+    else:
+        title = "Crypto market consolidates ahead of macro data"
+    return {"results": [{"title": title, "published_at": now}]}
+
+
 def make_handler(delay: float = 0.0, fail_status: int = 0, log: list | None = None):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802
@@ -85,6 +102,20 @@ def make_handler(delay: float = 0.0, fail_status: int = 0, log: list | None = No
                 self.end_headers()
                 return
             data = json.dumps(answer(body)).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):  # noqa: N802  (fake CryptoPanic)
+            url = urlparse(self.path)
+            if not url.path.startswith("/api/v1/posts"):
+                self.send_response(404)
+                self.end_headers()
+                return
+            currencies = parse_qs(url.query).get("currencies", [None])[0]
+            data = json.dumps(cryptopanic_payload(currencies)).encode()
             self.send_response(200)
             self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(data)))

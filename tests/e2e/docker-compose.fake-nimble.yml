@@ -1,0 +1,19 @@
+# Overlay for the e2e run: replaces Nimble and CryptoPanic with tests/fake_nimble.py (heuristic, NOT the real model).
+#   FAKE_HACK_ASSETS=ETH,SOL docker compose -p tbp1 -f docker-compose.yml -f tests/e2e/docker-compose.fake-nimble.yml up -d
+services:
+  fake-nimble:
+    image: python:3.12-slim
+    container_name: trading-fake-nimble
+    command: ["python", "/fake_nimble.py", "--port", "11434"]
+    environment:
+      FAKE_HACK_ASSETS: ${FAKE_HACK_ASSETS:-}
+    volumes:
+      - ./tests/fake_nimble.py:/fake_nimble.py:ro
+
+  news-filter:
+    environment:
+      NIMBLE_URL: http://fake-nimble:11434
+      CRYPTOPANIC_API_KEY: e2e
+      CRYPTOPANIC_URL: http://fake-nimble:11434/api/v1/posts/
+    depends_on:
+      - fake-nimble
