@@ -29,7 +29,7 @@ services/telegram-bot/src/telegram_bot/
 ├── config.py              # Токен, Chat ID, URL API Gateway
 ├── bot.py                 # Логика команд Telegram, нативное меню, обработчики callback
 ├── consumer.py            # Обработчик событий RabbitMQ (trade.executed, signals.resolved, morning.briefing)
-├── briefing.py            # MorningBriefingManager: сбор 24h данных, тепловая карта, макро-план
+├── briefing.py            # MorningBriefingManager: сбор 24h данных, тепловая карта, правиловая сводка (без текста от модели)
 └── charts.py              # Рендеринг графиков через Headless Matplotlib (Heatmap, Equity, Analytics)
 ```
 

@@ -16,8 +16,7 @@ logger = get_logger(__name__)
 class MorningBriefingManager:
     """Aggregates multi-source data and generates Morning Briefing v2."""
 
-    def __init__(self, ollama_url: str = "http://host.k3s.internal:11434"):
-        self.ollama_url = os.getenv("OLLAMA_BASE_URL", ollama_url)
+    def __init__(self):
         self.cryptopanic_key = os.getenv("CRYPTOPANIC_API_KEY", "")
 
     async def fetch_24h_market_tickers(self) -> list[dict[str, Any]]:
@@ -132,74 +131,20 @@ class MorningBriefingManager:
             "total_pnl": round(total_pnl, 2),
         }
 
-    async def generate_macro_plan(
-        self,
-        btc_ticker: dict[str, Any],
-        fng: dict[str, Any],
-        top_gainers: list[str],
-        top_losers: list[str],
-    ) -> tuple[str, float]:
-        """
-        Generate daily macro trading plan via LLM or rule-based fallback.
-        Returns: (plan_text, recommended_confidence_threshold)
-        """
+    @staticmethod
+    def build_macro_plan(btc_ticker: dict[str, Any]) -> str:
+        """Rule-based daily market summary from ticker data (no model-generated text)."""
         btc_price = float(btc_ticker.get("lastPrice", 65000))
         btc_change = float(btc_ticker.get("priceChangePercent", 0.0))
-        fng_val = fng.get("value", 50)
-        fng_class = fng.get("classification", "Neutral")
 
-        # Fallback heuristic calculation
-        rec_confidence = 78.0
-        if abs(btc_change) > 4.0:
-            rec_confidence = 82.0  # High volatility -> strict
-        elif abs(btc_change) < 1.0:
-            rec_confidence = 76.0  # Quiet range -> moderate
-
-        prompt = (
-            f"Ты профессиональный крипто-трейдер и риск-менеджер.\n"
-            f"Рыночные данные на утро:\n"
-            f"- BTC: ${btc_price:,.0f} (24h: {btc_change:+.2f}%)\n"
-            f"- Индекс страха и жадности: {fng_val}/100 ({fng_class})\n"
-            f"- Лидеры роста: {', '.join(top_gainers[:3])}\n"
-            f"- Лидеры падения: {', '.join(top_losers[:3])}\n\n"
-            f"Напиши краткий торговый план на день (3-4 пункта на русском языке):\n"
-            f"1. Режим рынка (Тренд / Боковик / Высокая волатильность)\n"
-            f"2. Ключевые уровни BTC (поддержка / сопротивление)\n"
-            f"3. Фокус стратегии (откуда брать сетапы)\n"
-            f"4. Рекомендуемый порог Confidence бота (в процентах, например 78%)\n"
-            f"Пиши кратко и по делу без лишних предисловий."
-        )
-
-        try:
-            async with httpx.AsyncClient(timeout=7.0) as client:
-                r = await client.post(
-                    f"{self.ollama_url}/api/generate",
-                    json={
-                        "model": "qwen3.5:9b",
-                        "prompt": prompt,
-                        "stream": False,
-                        "options": {"temperature": 0.2, "num_predict": 250},
-                    },
-                )
-                if r.status_code == 200:
-                    text = r.json().get("response", "").strip()
-                    if text:
-                        return text, rec_confidence
-        except Exception:
-            logger.info("Ollama is offline or unreachable, using smart macro fallback")
-
-        # Smart rule-based macro plan fallback
         regime = "Боковик / Консолидация" if abs(btc_change) < 1.8 else ("Бычий импульс" if btc_change > 0 else "Медвежья коррекция")
         sup = btc_price * (0.98 if btc_change >= 0 else 0.96)
         res = btc_price * (1.02 if btc_change >= 0 else 1.04)
 
-        fallback_plan = (
+        return (
             f"1. **Режим рынка:** {regime} (BTC 24h: {btc_change:+.2f}%).\n"
-            f"2. **Ключевые уровни BTC:** Поддержка ~${sup:,.0f}, Сопротивление ~${res:,.0f}.\n"
-            f"3. **Фокус стратегии:** {'Вход в лонги на ретестах уровней с подтверждением объема' if btc_change >= 0 else 'Осторожные сделки, предпочтение шортам на отскоках к EMA20'}.\n"
-            f"4. **Рекомендованный порог фильтра:** {rec_confidence:.1f}% для отсева шума."
+            f"2. **Ориентиры по BTC:** поддержка ~${sup:,.0f}, сопротивление ~${res:,.0f}."
         )
-        return fallback_plan, rec_confidence
 
     async def build_briefing_payload(self) -> tuple[bytes, str]:
         """
@@ -235,8 +180,7 @@ class MorningBriefingManager:
         # Generate Heatmap
         heatmap_png = generate_market_heatmap(tickers[:30])
 
-        # Macro plan from LLM
-        macro_plan, rec_threshold = await self.generate_macro_plan(btc, fng, top_gainers, top_losers)
+        macro_plan = self.build_macro_plan(btc)
 
         # Assemble formatted text
         btc_emoji = "🟢" if btc_c >= 0 else "🔴"
@@ -261,9 +205,8 @@ class MorningBriefingManager:
             text += f"• {n}\n"
 
         text += (
-            f"\n🧭 **Макро-план на торговую сессию (LLM Insight):**\n"
+            f"\n🧭 **Рыночный фон:**\n"
             f"{macro_plan}\n\n"
-            f"🎯 **Рекомендованный порог чувствительности:** `{rec_threshold:.1f}%`\n"
             f"Удачной торговли! 🚀"
         )
 

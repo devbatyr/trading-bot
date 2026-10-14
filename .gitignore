@@ -72,6 +72,4 @@ exports/
 helm/**/values-local.yaml
 helm/**/values.secret.yaml
 
-# Fine-tuning & ML model artifacts
-scripts/finetune/output/
 *.pkl
