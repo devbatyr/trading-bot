@@ -32,5 +32,10 @@ data:
   LOG_LEVEL: {{ .Values.global.logLevel | quote }}
   JSON_LOGS: {{ .Values.global.jsonLogs | quote }}
 
-  OLLAMA_URL: {{ .Values.llm.url | quote }}
+  NIMBLE_URL: {{ .Values.nimble.url | quote }}
+  NIMBLE_MODEL: {{ .Values.nimble.model | quote }}
+  NIMBLE_TIMEOUT_SECONDS: {{ .Values.nimble.timeoutSeconds | quote }}
+  NIMBLE_CACHE_TTL_SECONDS: {{ .Values.nimble.cacheTtlSeconds | quote }}
+  NEWS_ADVERSE_BLOCK_THRESHOLD: {{ .Values.nimble.adverseBlockThreshold | quote }}
+  NEWS_BYPASS_SIZE_FACTOR: {{ .Values.nimble.bypassSizeFactor | quote }}
   MANUAL_OVERRIDE_ENABLED: {{ .Values.manualOverride.enabled | quote }}

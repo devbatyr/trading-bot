@@ -73,8 +73,15 @@ class Config(BaseSettings):
     log_level: str = "INFO"
     json_logs: bool = False
 
-    # LLM server URL (kept for the upcoming news-filter model, ROADMAP phase 1)
-    ollama_url: str = "http://192.168.1.20:11434"
+    # News filter (Nimble decision model behind an Ollama-compatible server, ROADMAP phase 1)
+    nimble_url: str = "http://llm-server:11434"
+    nimble_model: str = "nimble-v3:9b-q4_K_M"
+    nimble_timeout_seconds: float = 3.0
+    nimble_cache_ttl_seconds: int = 900
+    news_adverse_block_threshold: float = 0.70  # p(adverse_event) >= threshold -> news_block; calibrated in phase 2/6
+    news_bypass_size_factor: float = 0.5  # position size factor when news features are unavailable
+    cryptopanic_api_key: str = ""
+    cryptopanic_url: str = "https://cryptopanic.com/api/v1/posts/"
 
 @lru_cache()
 def get_config() -> Config:

@@ -32,9 +32,16 @@ secrets:
     chatId: ""
     allowedUserIds: ""
     allowedUsernames: ""
+  cryptopanicApiKey: ""
 
-llm:
-  url: "http://192.168.1.20:11434"
+# News filter model (Nimble behind an Ollama-compatible server)
+nimble:
+  url: "http://llm-server:11434"
+  model: "nimble-v3:9b-q4_K_M"
+  timeoutSeconds: "3"
+  cacheTtlSeconds: "900"
+  adverseBlockThreshold: "0.70"
+  bypassSizeFactor: "0.5"
 
 # Emergency manual approve/reject in api-gateway (403 when false)
 manualOverride:
