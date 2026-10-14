@@ -7,14 +7,24 @@ RUN apt-get update && apt-get install -y \
     gcc \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy shared library first
-COPY shared/ /app/shared/
-RUN pip install -e /app/shared
+# pip: tolerate slow/flaky mirrors instead of stalling silently
+ENV PIP_DEFAULT_TIMEOUT=60 PIP_RETRIES=10 PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# Copy and install service
+# Pinned third-party dependencies first: this layer only changes when requirements change
+COPY shared/requirements.txt /tmp/shared-requirements.txt
+RUN pip install --no-cache-dir -r /tmp/shared-requirements.txt
+
+# Shared library (no dependency resolution, everything is pinned above)
+COPY shared/ /app/shared/
+RUN pip install --no-deps -e /app/shared
+
+# Service dependencies (pinned), then the service itself
+COPY services/telegram-bot/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+
 COPY services/telegram-bot/pyproject.toml .
 COPY services/telegram-bot/src/ ./src/
-RUN pip install -e .
+RUN pip install --no-deps -e .
 
 # Run
 CMD ["python", "-m", "telegram_bot.main"]

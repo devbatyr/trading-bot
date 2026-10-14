@@ -1,0 +1,48 @@
+aio-pika==10.1.1          # via trading-shared (shared/pyproject.toml)
+aiohappyeyeballs==2.7.1   # via aiohttp
+aiohttp==3.14.5           # via python-binance
+aiormq==7.2.2             # via aio-pika
+aiosignal==1.4.0          # via aiohttp
+annotated-types==0.8.0    # via pydantic
+anyio==4.15.1             # via httpx
+attrs==26.1.0             # via aiohttp
+certifi==2026.7.22        # via httpcore, httpx, requests
+charset-normalizer==3.5.2  # via requests
+dateparser==1.4.3         # via python-binance
+feedparser==6.0.14        # via trading-shared (shared/pyproject.toml)
+feedparser-sgmllib==2.1.0  # via feedparser
+frozenlist==1.8.0         # via aiohttp, aiosignal
+h11==0.16.0               # via httpcore
+httpcore==1.0.9           # via httpx
+httpx==0.28.1             # via trading-shared (shared/pyproject.toml)
+idna==3.20                # via anyio, httpx, requests, yarl
+markdown-it-py==4.2.0     # via rich
+mdurl==0.1.2              # via markdown-it-py
+multidict==7.1.0          # via aiohttp, yarl
+pamqp==4.0.1              # via aiormq
+prometheus-client==0.26.0  # via trading-shared (shared/pyproject.toml)
+propcache==0.5.4          # via aiohttp, yarl
+psycopg2-binary==2.9.13   # via trading-shared (shared/pyproject.toml)
+pycryptodome==4.0.0       # via python-binance
+pydantic==2.14.1          # via pydantic-settings, trading-shared (shared/pyproject.toml)
+pydantic-core==2.50.1     # via pydantic
+pydantic-settings==2.16.0  # via trading-shared (shared/pyproject.toml)
+pygments==2.21.0          # via rich
+python-binance==1.0.37    # via trading-shared (shared/pyproject.toml)
+python-dateutil==2.9.0.post0  # via dateparser
+python-dotenv==1.2.4      # via pydantic-settings
+pytz==2026.5              # via dateparser
+redis==8.1.0              # via trading-shared (shared/pyproject.toml)
+regex==2026.9.29          # via dateparser
+requests==2.34.2          # via python-binance, vadersentiment
+rich==15.0.0              # via trading-shared (shared/pyproject.toml)
+six==1.17.0               # via python-binance, python-dateutil
+sqlalchemy==2.1.4         # via trading-shared (shared/pyproject.toml)
+structlog==26.1.0         # via trading-shared (shared/pyproject.toml)
+typing-extensions==4.16.0  # via aiohttp, aiosignal, anyio, pydantic, pydantic-core, pydantic-settings, sqlalchemy, typing-inspection
+typing-inspection==0.4.4  # via pydantic, pydantic-settings
+tzlocal==5.4.4            # via dateparser
+urllib3==2.8.0            # via requests
+vadersentiment==3.3.2     # via trading-shared (shared/pyproject.toml)
+websockets==17.2          # via python-binance
+yarl==1.25.1              # via aio-pika, aiohttp, aiormq

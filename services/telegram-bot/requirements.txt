@@ -1,0 +1,19 @@
+anyio==4.15.1             # via httpx, -c shared/requirements.txt
+certifi==2026.7.22        # via httpcore, httpx, -c shared/requirements.txt
+contourpy==1.4.0          # via matplotlib
+cycler==0.12.1            # via matplotlib
+fonttools==4.67.0         # via matplotlib
+h11==0.16.0               # via httpcore, -c shared/requirements.txt
+httpcore==1.0.9           # via httpx, -c shared/requirements.txt
+httpx==0.28.1             # via python-telegram-bot, -c shared/requirements.txt, telegram-bot (services/telegram-bot/pyproject.toml)
+idna==3.20                # via anyio, httpx, -c shared/requirements.txt
+kiwisolver==1.5.1         # via matplotlib
+matplotlib==3.11.2        # via telegram-bot (services/telegram-bot/pyproject.toml)
+numpy==2.5.4              # via contourpy, matplotlib
+packaging==26.3           # via matplotlib
+pillow==12.3.0            # via matplotlib
+pyparsing==3.3.3          # via matplotlib
+python-dateutil==2.9.0.post0  # via matplotlib, -c shared/requirements.txt
+python-telegram-bot==22.8  # via telegram-bot (services/telegram-bot/pyproject.toml)
+six==1.17.0               # via python-dateutil, -c shared/requirements.txt
+typing-extensions==4.16.0  # via anyio, -c shared/requirements.txt

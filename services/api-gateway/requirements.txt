@@ -1,0 +1,32 @@
+alembic==1.20.0           # via api-gateway (services/api-gateway/pyproject.toml)
+annotated-doc==0.0.5      # via fastapi
+annotated-types==0.8.0    # via pydantic, -c shared/requirements.txt
+anyio==4.15.1             # via starlette, watchfiles, -c shared/requirements.txt
+click==8.5.0              # via uvicorn
+fastapi==0.143.1          # via api-gateway (services/api-gateway/pyproject.toml)
+h11==0.16.0               # via uvicorn, -c shared/requirements.txt
+httptools==0.9.0          # via uvicorn
+idna==3.20                # via anyio, -c shared/requirements.txt
+llvmlite==0.44.0          # via numba
+mako==1.4.3               # via alembic
+markupsafe==3.0.4         # via mako
+numba==0.61.2             # via pandas-ta
+numpy==2.2.6              # via numba, pandas, pandas-ta, api-gateway (services/api-gateway/pyproject.toml)
+opentelemetry-api==1.45.1  # via fastapi
+pandas==3.0.6             # via pandas-ta, api-gateway (services/api-gateway/pyproject.toml)
+pandas-ta==0.4.71b0       # via api-gateway (services/api-gateway/pyproject.toml)
+pydantic==2.14.1          # via fastapi, -c shared/requirements.txt
+pydantic-core==2.50.1     # via pydantic, -c shared/requirements.txt
+python-dateutil==2.9.0.post0  # via pandas, -c shared/requirements.txt
+python-dotenv==1.2.4      # via uvicorn, -c shared/requirements.txt
+pyyaml==6.0.3             # via uvicorn
+six==1.17.0               # via python-dateutil, -c shared/requirements.txt
+sqlalchemy==2.1.4         # via alembic, -c shared/requirements.txt
+starlette==1.8.0          # via fastapi
+tqdm==4.70.1              # via pandas-ta
+typing-extensions==4.16.0  # via alembic, anyio, fastapi, opentelemetry-api, pydantic, pydantic-core, sqlalchemy, starlette, typing-inspection, -c shared/requirements.txt
+typing-inspection==0.4.4  # via fastapi, pydantic, -c shared/requirements.txt
+uvicorn==0.54.0           # via api-gateway (services/api-gateway/pyproject.toml)
+uvloop==0.23.0            # via uvicorn
+watchfiles==1.3.0         # via uvicorn
+websockets==17.2          # via uvicorn, -c shared/requirements.txt
