@@ -118,7 +118,7 @@ async def handle_close_request(body: dict[str, Any], mq_client: RabbitMQClient) 
             # Publish trade closed event
             event = TradeClosedEvent(
                 trade_id=trade_id,
-                signal_id=result.get("signal_id") or 0,
+                signal_id=result.get("signal_id"),
                 symbol=result.get("symbol", "unknown"),
                 exit_price=result["exit_price"],
                 realized_pnl=result["realized_pnl"],

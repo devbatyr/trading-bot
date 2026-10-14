@@ -34,7 +34,7 @@ class TradeClosedEvent(BaseEvent):
     event_type: Literal["trade.closed"] = "trade.closed"
 
     trade_id: int
-    signal_id: int
+    signal_id: Optional[int] = None  # None only for trades opened without a signal
     symbol: str
 
     exit_price: float
