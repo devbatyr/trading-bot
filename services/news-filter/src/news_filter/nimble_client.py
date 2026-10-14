@@ -29,6 +29,7 @@ class NimbleUnavailable(Exception):
     def __init__(self, reason: str, detail: str = ""):
         super().__init__(f"{reason}: {detail}" if detail else reason)
         self.reason = reason
+        self.detail = detail
 
 
 def build_request(model: str, state: str, questions: tuple[Question, ...]) -> dict[str, Any]:
@@ -152,5 +153,5 @@ class NimbleClient:
         NIMBLE_REQUEST_DURATION_SECONDS.observe(time.monotonic() - started)
         self._down_until = time.monotonic() + self.cooldown
         assert last is not None
-        logger.warning("Nimble unavailable", reason=last.reason, detail=str(last)[:200], cooldown_seconds=self.cooldown)
-        raise unavailable(last.reason, str(last))
+        logger.warning("Nimble unavailable", reason=last.reason, detail=last.detail[:200], cooldown_seconds=self.cooldown)
+        raise unavailable(last.reason, last.detail)
