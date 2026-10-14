@@ -3,15 +3,15 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "llm-filter"
+name = "news-filter"
 version = "0.1.0"
-description = "LLM-Filter service using Ollama for trading signal analysis and grading"
+description = "News-filter service: enriches raw signals with news features (pass-through until Nimble, ROADMAP phase 1)"
 requires-python = ">=3.12"
 dependencies = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/llm_filter"]
+packages = ["src/news_filter"]
 
 [tool.hatch.metadata]
 allow-direct-references = true

@@ -57,11 +57,11 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: llm-filter
+  name: news-filter
   namespace: trading
 spec:
   selector:
-    app: llm-filter
+    app: news-filter
   ports:
     - name: metrics
       port: 8015

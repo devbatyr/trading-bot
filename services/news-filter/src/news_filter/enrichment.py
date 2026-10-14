@@ -99,7 +99,7 @@ class SentimentEnricher:
         return []
 
     async def enrich_signal(self, signal_data: dict[str, Any]) -> dict[str, Any]:
-        """Add macro sentiment and delisting warnings to signal data before LLM analysis."""
+        """Add macro sentiment and delisting warnings to signal data for downstream news features."""
         symbol = signal_data.get("symbol", "").upper()
         base_asset = symbol.replace("USDT", "").replace("BUSD", "")
 

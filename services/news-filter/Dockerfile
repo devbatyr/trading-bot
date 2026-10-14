@@ -12,9 +12,9 @@ COPY shared/ /app/shared/
 RUN pip install -e /app/shared
 
 # Copy and install service
-COPY services/llm-filter/pyproject.toml .
-COPY services/llm-filter/src/ ./src/
+COPY services/news-filter/pyproject.toml .
+COPY services/news-filter/src/ ./src/
 RUN pip install -e .
 
 # Run
-CMD ["python", "-m", "llm_filter.main"]
+CMD ["python", "-m", "news_filter.main"]

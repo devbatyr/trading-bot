@@ -8,7 +8,7 @@ SERVICES=(
   "order-executor"
   "telegram-bot"
   "websocket-service"
-  "llm-filter"
+  "news-filter"
 )
 
 REGISTRY="localhost:5000/trading"

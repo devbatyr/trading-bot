@@ -1,24 +1,24 @@
-{{- if .Values.services.llmFilter.enabled }}
+{{- if .Values.services.newsFilter.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: llm-filter
+  name: news-filter
   labels:
-    app: llm-filter
+    app: news-filter
     {{- include "trading-platform.labels" . | nindent 4 }}
 spec:
-  replicas: {{ .Values.services.llmFilter.replicas }}
+  replicas: {{ .Values.services.newsFilter.replicas }}
   selector:
     matchLabels:
-      app: llm-filter
+      app: news-filter
   template:
     metadata:
       labels:
-        app: llm-filter
+        app: news-filter
     spec:
       containers:
-        - name: llm-filter
-          image: "{{ .Values.image.repository }}/llm-filter:{{ .Values.image.tag }}"
+        - name: news-filter
+          image: "{{ .Values.image.repository }}/news-filter:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           envFrom:
             - configMapRef:
@@ -32,5 +32,5 @@ spec:
             - secretRef:
                 name: trading-secrets
           resources:
-            {{- toYaml .Values.services.llmFilter.resources | nindent 12 }}
+            {{- toYaml .Values.services.newsFilter.resources | nindent 12 }}
 {{- end }}

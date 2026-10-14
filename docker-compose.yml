@@ -115,11 +115,11 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  llm-filter:
+  news-filter:
     build:
       context: .
-      dockerfile: services/llm-filter/Dockerfile
-    container_name: trading-llm-filter
+      dockerfile: services/news-filter/Dockerfile
+    container_name: trading-news-filter
     environment: *app-env
     depends_on:
       migrate:

@@ -31,9 +31,9 @@ data:
         static_configs:
           - targets: ['telegram-bot.trading.svc.cluster.local:8014']
 
-      - job_name: 'llm-filter'
+      - job_name: 'news-filter'
         static_configs:
-          - targets: ['llm-filter.trading.svc.cluster.local:8015']
+          - targets: ['news-filter.trading.svc.cluster.local:8015']
 ---
 apiVersion: apps/v1
 kind: Deployment

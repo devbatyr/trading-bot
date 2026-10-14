@@ -135,7 +135,7 @@ services:
         memory: "256Mi"
         cpu: "400m"
 
-  llmFilter:
+  newsFilter:
     enabled: true
     replicas: 1
     resources:
