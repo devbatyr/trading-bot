@@ -2,6 +2,7 @@
 
 from logging.config import fileConfig
 
+import sqlalchemy as sa
 from sqlalchemy import engine_from_config, pool
 
 from alembic import context
@@ -27,12 +28,20 @@ if db_url.startswith("postgresql://"):
 config.set_main_option("sqlalchemy.url", db_url)
 
 
+def compare_type(context, inspected_column, metadata_column, inspected_type, metadata_type):
+    """Models use naive DateTime, the database timestamptz (project convention): not a difference."""
+    if isinstance(inspected_type, sa.DateTime) and isinstance(metadata_type, sa.DateTime):
+        return False
+    return None  # default comparison for everything else
+
+
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode."""
     url = config.get_main_option("sqlalchemy.url")
     context.configure(
         url=url,
         target_metadata=target_metadata,
+        compare_type=compare_type,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -53,6 +62,7 @@ def run_migrations_online() -> None:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
+            compare_type=compare_type,
         )
 
         with context.begin_transaction():
