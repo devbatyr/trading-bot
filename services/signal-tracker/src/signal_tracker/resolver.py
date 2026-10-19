@@ -1,20 +1,27 @@
-"""Signal resolution logic."""
+"""Signal outcome labelling: every signal the scanner produced gets an R-multiple label.
+
+The label comes from ``shared.labeling.label_outcome`` (the same function the replay engine uses) and is written
+once the signal's horizon has fully passed. Signals are labelled whatever happened to them afterwards: pending,
+expired, rejected (any reason), approved or executed.
+"""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Optional
+
+import pandas as pd
 
 from shared.binance_client import BinanceFuturesClient
 from shared.config import get_config
 from shared.database import get_db
+from shared.labeling import OutcomeLabel, label_outcome
 from shared.logger import get_logger
-from shared.timeutil import to_epoch_seconds
 from shared.models import (
     TradeSignal,
-    SignalStatus,
     SignalOutcome,
     SignalOutcomeStatus,
 )
+from shared.timeutil import to_naive_utc, utcnow_naive
 from signal_tracker.feedback import FeedbackLoopService
 
 logger = get_logger(__name__)
@@ -27,220 +34,139 @@ class ResolutionResult:
     symbol: str
     direction: str
     outcome: str  # tp_hit, sl_hit, neutral
+    label: OutcomeLabel
     max_profit_pct: float
     max_loss_pct: float
     final_price: float
 
 
 class SignalResolver:
-    """Resolves expired signals by checking price history."""
+    """Labels signals whose horizon has passed."""
 
     def __init__(self, exchange: Optional[BinanceFuturesClient] = None):
         self.exchange = exchange or BinanceFuturesClient()
         self.config = get_config()
 
-    def get_expired_signals(self) -> list[TradeSignal]:
-        """Get signals that need resolution."""
+    @property
+    def horizon_hours(self) -> int:
+        return self.config.signal_tracking_window_hours
+
+    def get_expired_signals(self, now: Optional[datetime] = None) -> list[TradeSignal]:
+        """Signals without an outcome whose horizon is fully in the past (naive-UTC ``now``)."""
+        now = now or utcnow_naive()
+        cutoff = now - timedelta(hours=self.horizon_hours)
         with get_db() as db:
-            # Get approved/rejected/expired signals without outcomes
-            signals = (
+            return list(
                 db.query(TradeSignal)
                 .outerjoin(SignalOutcome, TradeSignal.id == SignalOutcome.signal_id)
                 .filter(
-                    TradeSignal.status.in_([
-                        SignalStatus.APPROVED.value,
-                        SignalStatus.REJECTED.value,
-                        SignalStatus.EXPIRED.value,
-                    ]),
-                    SignalOutcome.id == None,  # No outcome yet
+                    SignalOutcome.id == None,  # noqa: E711  no outcome yet
+                    TradeSignal.signal_ts != None,  # noqa: E711  only signals carrying their analysis time
+                    TradeSignal.signal_ts <= cutoff,
                 )
+                .order_by(TradeSignal.signal_ts)
                 .all()
             )
 
-            # Also get pending signals that have expired
-            expired_pending = (
-                db.query(TradeSignal)
-                .outerjoin(SignalOutcome, TradeSignal.id == SignalOutcome.signal_id)
-                .filter(
-                    TradeSignal.status == SignalStatus.PENDING.value,
-                    TradeSignal.expires_at < datetime.utcnow(),
-                    SignalOutcome.id == None,
-                )
-                .all()
-            )
-
-            return list(signals) + list(expired_pending)
+    @staticmethod
+    def _atr(signal: TradeSignal) -> float:
+        atr = (signal.indicators or {}).get("atr")
+        if atr:
+            return float(atr)
+        atr_pct = (signal.card_inputs or {}).get("atr_pct")
+        return float(atr_pct) / 100.0 * float(signal.entry_price) if atr_pct else 0.0
 
     def resolve_signal(self, signal: TradeSignal) -> Optional[ResolutionResult]:
-        """Resolve a single signal by checking price history."""
+        """Fetch the 15m bars after signal_ts and label the signal; None if the data is not complete."""
         try:
-            # Get price history since signal creation
-            window_hours = 4  # Default window
-
-            # Calculate time range
-            start_time = to_epoch_seconds(signal.created_at) * 1000
-            end_time = start_time + (window_hours * 3600 * 1000)
-
-            # Get klines
+            signal_ts = to_naive_utc(signal.signal_ts).replace(tzinfo=timezone.utc)
+            start_ms = int(signal_ts.timestamp() * 1000)
+            end_ms = start_ms + self.horizon_hours * 3_600_000
             klines = self.exchange.get_klines(
-                symbol=signal.symbol,
-                interval="15m",
-                limit=500,  # Get enough data
+                symbol=signal.symbol, interval="15m", limit=self.horizon_hours * 4 + 2,
+                start_time=start_ms, end_time=end_ms,
             )
-
             if not klines:
-                logger.warning("No klines data", signal_id=signal.id)
+                logger.warning("No klines for labelling", signal_id=signal.id)
                 return None
 
-            # Filter klines within window (include candles that overlap with signal lifetime)
-            window_klines = [
-                k for k in klines
-                if k.get("close_time", k["open_time"] + 15 * 60 * 1000) >= start_time and k["open_time"] <= end_time
-            ]
-
-            if not window_klines:
-                logger.warning("No klines in window", signal_id=signal.id)
+            label = label_outcome(
+                direction=signal.direction,
+                entry=float(signal.entry_price),
+                sl=float(signal.stop_loss),
+                tp=float(signal.take_profit),
+                atr=self._atr(signal),
+                bars_after=pd.DataFrame(klines),
+                horizon_hours=self.horizon_hours,
+                fees=self.config.taker_fee_rate,
+                signal_ts=signal_ts,
+            )
+            if label is None:
+                logger.warning("Label window incomplete, will retry", signal_id=signal.id)
                 return None
 
-            # Check if TP or SL was hit
-            entry = signal.entry_price
-            tp = signal.take_profit
-            sl = signal.stop_loss
-
-            tp_hit = False
-            sl_hit = False
-            max_profit = 0.0
-            max_loss = 0.0
-
-            for k in window_klines:
-                high = k["high"]
-                low = k["low"]
-
-                if signal.direction == "long":
-                    # Check TP hit (high >= TP)
-                    if not tp_hit and high >= tp:
-                        tp_hit = True
-                    # Check SL hit (low <= SL)
-                    if not sl_hit and low <= sl:
-                        sl_hit = True
-
-                    # Calculate PnL
-                    profit = ((high - entry) / entry) * 100
-                    loss = ((low - entry) / entry) * 100
-
-                else:  # short
-                    # Check TP hit (low <= TP)
-                    if not tp_hit and low <= tp:
-                        tp_hit = True
-                    # Check SL hit (high >= SL)
-                    if not sl_hit and high >= sl:
-                        sl_hit = True
-
-                    # Calculate PnL (inverted for shorts)
-                    profit = ((entry - low) / entry) * 100
-                    loss = ((entry - high) / entry) * 100
-
-                max_profit = max(max_profit, profit)
-                max_loss = min(max_loss, loss)
-
-            # Determine outcome
-            if tp_hit and not sl_hit:
-                outcome = SignalOutcomeStatus.TP_HIT.value
-            elif sl_hit and not tp_hit:
-                outcome = SignalOutcomeStatus.SL_HIT.value
-            elif tp_hit and sl_hit:
-                # Both hit - determine which came first (simplified: use price)
-                final_price = window_klines[-1]["close"]
-                if signal.direction == "long":
-                    outcome = SignalOutcomeStatus.TP_HIT.value if final_price > entry else SignalOutcomeStatus.SL_HIT.value
-                else:
-                    outcome = SignalOutcomeStatus.TP_HIT.value if final_price < entry else SignalOutcomeStatus.SL_HIT.value
-            else:
-                # Neither hit - check final price
-                final_price = window_klines[-1]["close"]
-                profit_pct = abs((final_price - entry) / entry * 100)
-
-                if profit_pct < 0.5:  # Less than 0.5% move
-                    outcome = SignalOutcomeStatus.NEUTRAL.value
-                elif (signal.direction == "long" and final_price > entry) or \
-                     (signal.direction == "short" and final_price < entry):
-                    outcome = SignalOutcomeStatus.TP_HIT.value
-                else:
-                    outcome = SignalOutcomeStatus.SL_HIT.value
-
+            entry, risk = float(signal.entry_price), abs(float(signal.entry_price) - float(signal.stop_loss))
+            risk_pct = risk / entry * 100
             return ResolutionResult(
                 signal_id=signal.id,
                 symbol=signal.symbol,
                 direction=signal.direction,
-                outcome=outcome,
-                max_profit_pct=round(max_profit, 2),
-                max_loss_pct=round(max_loss, 2),
-                final_price=window_klines[-1]["close"],
+                outcome=label.outcome,
+                label=label,
+                max_profit_pct=round(label.mfe_r * risk_pct, 2),
+                max_loss_pct=round(label.mae_r * risk_pct, 2),
+                final_price=float(klines[-1]["close"]),
             )
-
         except Exception as e:
             logger.error("Failed to resolve signal", signal_id=signal.id, error=str(e))
             return None
 
     def save_outcome(self, result: ResolutionResult) -> bool:
-        """Save resolution outcome to database."""
+        """Save the label and the decision quadrant."""
         try:
             with get_db() as db:
-                # Classify decision quadrant (TASK-4.2)
                 quadrant = FeedbackLoopService.classify_outcome_quadrant(
-                    db=db,
-                    signal_id=result.signal_id,
-                    outcome=result.outcome,
+                    db=db, signal_id=result.signal_id, outcome=result.outcome,
                 )
-
-                # Create outcome
-                outcome = SignalOutcome(
+                label = result.label
+                db.add(SignalOutcome(
                     signal_id=result.signal_id,
                     outcome=result.outcome,
                     decision_quadrant=quadrant,
                     max_profit_pct=result.max_profit_pct,
                     max_loss_pct=result.max_loss_pct,
                     final_price=result.final_price,
-                    resolved_at=datetime.utcnow(),
-                )
-                db.add(outcome)
-
-                # Update signal
-                signal = db.query(TradeSignal).filter(
-                    TradeSignal.id == result.signal_id
-                ).first()
-
+                    window_hours=label.horizon_hours,
+                    resolved_at=utcnow_naive(),
+                    r_multiple=label.r_multiple,
+                    mfe_r=label.mfe_r,
+                    mae_r=label.mae_r,
+                    bars_to_outcome=label.bars_to_outcome,
+                    horizon_hours=label.horizon_hours,
+                    ambiguous_bar=label.ambiguous_bar,
+                    fees_r=label.fees_r,
+                ))
+                signal = db.query(TradeSignal).filter(TradeSignal.id == result.signal_id).first()
                 if signal:
                     signal.outcome_recorded = True
-
                 db.commit()
-
-                logger.info(
-                    "Signal outcome saved",
-                    signal_id=result.signal_id,
-                    outcome=result.outcome,
-                )
-
+                logger.info("Signal outcome saved", signal_id=result.signal_id, outcome=result.outcome,
+                            r_multiple=label.r_multiple, quadrant=quadrant)
                 return True
-
         except Exception as e:
             logger.error("Failed to save outcome", signal_id=result.signal_id, error=str(e))
             return False
 
     def resolve_all(self) -> list[ResolutionResult]:
-        """Resolve all expired signals."""
+        """Label every signal whose horizon has passed."""
         signals = self.get_expired_signals()
         results = []
-
-        logger.info("Resolving signals", count=len(signals))
-
+        logger.info("Labelling signals", count=len(signals))
         for signal in signals:
             result = self.resolve_signal(signal)
-            if result:
-                if self.save_outcome(result):
-                    results.append(result)
-
-        logger.info("Resolution complete", resolved=len(results))
+            if result and self.save_outcome(result):
+                results.append(result)
+        logger.info("Labelling complete", labelled=len(results))
         return results
 
     def get_signal_accuracy_stats(self) -> dict:
@@ -275,18 +201,14 @@ class SignalResolver:
             }
 
     def get_missed_signals_report(self) -> list[dict]:
-        """Get report of rejected signals that were profitable."""
+        """Signals the selector rejected that would have hit the take-profit (missed_opportunity quadrant)."""
         with get_db() as db:
-            rejected_profitable = (
+            rows = (
                 db.query(TradeSignal, SignalOutcome)
                 .join(SignalOutcome, TradeSignal.id == SignalOutcome.signal_id)
-                .filter(
-                    TradeSignal.status == SignalStatus.REJECTED.value,
-                    SignalOutcome.outcome == SignalOutcomeStatus.TP_HIT.value,
-                )
+                .filter(SignalOutcome.decision_quadrant == "missed_opportunity")
                 .all()
             )
-
             return [
                 {
                     "signal_id": signal.id,
@@ -294,6 +216,7 @@ class SignalResolver:
                     "direction": signal.direction,
                     "confidence": signal.confidence_score,
                     "max_profit_pct": outcome.max_profit_pct,
+                    "r_multiple": outcome.r_multiple,
                 }
-                for signal, outcome in rejected_profitable
+                for signal, outcome in rows
             ]

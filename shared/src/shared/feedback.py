@@ -23,6 +23,11 @@ QUADRANT_FALSE_POSITIVE = "false_positive"
 QUADRANT_MISSED_OPPORTUNITY = "missed_opportunity"
 QUADRANT_CORRECT_REJECTION = "correct_rejection"
 QUADRANT_NEUTRAL = "neutral"
+QUADRANT_NOT_DECIDED = "not_decided"  # rejected/expired for a reason other than a selector decision
+
+# Only a rejection made by the selector is a "decision" for missed_opportunity / correct_rejection. Other
+# refusals (paused, news_block, risk manager, execution_error, manual override, expiry) are not.
+SELECTOR_REJECT_PREFIX = "selector"
 
 
 @dataclass
@@ -33,6 +38,7 @@ class DecisionMatrixSummary:
     missed_opportunities: int = 0
     correct_rejections: int = 0
     neutral_count: int = 0
+    not_decided_count: int = 0
     total_evaluated: int = 0
 
     saved_capital_pct: float = 0.0
@@ -52,8 +58,13 @@ def determine_decision_quadrant(
     outcome: str,
     has_approval: bool = False,
     has_rejection: bool = False,
+    reject_reason: Optional[str] = None,
 ) -> str:
-    """Determine decision quadrant."""
+    """Determine decision quadrant.
+
+    ``has_rejection`` (a legacy TraderAction row) no longer counts as a decision. A REJECTED signal is a decided
+    rejection only when ``reject_reason`` starts with "selector"; EXPIRED and every other refusal are not_decided.
+    """
     if outcome == SignalOutcomeStatus.NEUTRAL.value:
         return QUADRANT_NEUTRAL
 
@@ -63,9 +74,9 @@ def determine_decision_quadrant(
         SignalStatus.APPROVED.value,
         SignalStatus.EXECUTED.value,
     )
-    is_rejected = has_rejection or signal_status in (
-        SignalStatus.REJECTED.value,
-        SignalStatus.EXPIRED.value,
+    is_rejected = signal_status == SignalStatus.REJECTED.value and (reject_reason or "").lower().startswith(SELECTOR_REJECT_PREFIX)
+    refused_elsewhere = not is_approved and not is_rejected and (
+        signal_status in (SignalStatus.REJECTED.value, SignalStatus.EXPIRED.value)
     )
 
     if is_approved:
@@ -80,6 +91,8 @@ def determine_decision_quadrant(
         elif outcome == SignalOutcomeStatus.SL_HIT.value:
             return QUADRANT_CORRECT_REJECTION
 
+    if refused_elsewhere:
+        return QUADRANT_NOT_DECIDED
     return QUADRANT_NEUTRAL
 
 
@@ -112,6 +125,7 @@ class FeedbackLoopService:
             outcome=outcome,
             has_approval=has_approval,
             has_rejection=has_rejection,
+            reject_reason=signal.reject_reason if signal else None,
         )
 
     @classmethod
@@ -140,6 +154,7 @@ class FeedbackLoopService:
                     outcome=outcome.outcome,
                     has_approval=has_app,
                     has_rejection=has_rej,
+                    reject_reason=signal.reject_reason,
                 )
                 outcome.decision_quadrant = quad
                 updated += 1
@@ -184,6 +199,7 @@ class FeedbackLoopService:
             missed_cnt = 0
             rej_cnt = 0
             neutral_cnt = 0
+            not_decided_cnt = 0
 
             saved_cap = 0.0
             missed_prof = 0.0
@@ -202,6 +218,7 @@ class FeedbackLoopService:
                         outcome=outcome.outcome,
                         has_approval=has_app,
                         has_rejection=has_rej,
+                        reject_reason=signal.reject_reason,
                     )
 
                 sym = signal.symbol
@@ -239,10 +256,12 @@ class FeedbackLoopService:
                         reason_stats[reason] = {"missed": 0, "saved": 0, "missed_pct": 0.0, "saved_pct": 0.0}
                     reason_stats[reason]["saved"] += 1
                     reason_stats[reason]["saved_pct"] += loss
+                elif quad == QUADRANT_NOT_DECIDED:
+                    not_decided_cnt += 1
                 else:
                     neutral_cnt += 1
 
-            total_evaluated = tp_cnt + fp_cnt + missed_cnt + rej_cnt + neutral_cnt
+            total_evaluated = tp_cnt + fp_cnt + missed_cnt + rej_cnt + neutral_cnt + not_decided_cnt
             approved_total = tp_cnt + fp_cnt
             algo_winners = tp_cnt + missed_cnt
             algo_decisive = tp_cnt + fp_cnt + missed_cnt + rej_cnt
@@ -252,6 +271,7 @@ class FeedbackLoopService:
             summary.missed_opportunities = missed_cnt
             summary.correct_rejections = rej_cnt
             summary.neutral_count = neutral_cnt
+            summary.not_decided_count = not_decided_cnt
             summary.total_evaluated = total_evaluated
 
             summary.saved_capital_pct = round(saved_cap, 2)

@@ -45,6 +45,9 @@ class Config(BaseSettings):
     funding_extreme_threshold: float = 0.0005
     signal_tracking_window_hours: int = 4
 
+    # Taker fee per fill, used to cost outcome labels (fees_r) and replay; Binance USD-M taker = 0.05 %
+    taker_fee_rate: float = 0.0005
+
     # Scheduler intervals
     scan_interval_minutes: int = 15
     resolve_interval_minutes: int = 30

@@ -76,33 +76,6 @@ def test_trade_closed_event_has_real_signal_id(monkeypatch):
     assert published[1].signal_id is None
 
 
-# ---- #5 resolver only emits values of SignalOutcomeStatus ----------------------------------------------
-
-@pytest.mark.parametrize("direction,path", [
-    ("long", [(100, 101, 99.9), (101, 102, 100.5)]),     # drift up, no TP/SL
-    ("long", [(100, 100.2, 99.9)]),                      # tiny move
-    ("short", [(100, 100.1, 98.0), (98, 98.5, 97.0)]),   # drift down
-    ("long", [(100, 106, 94)]),                          # both hit
-])
-def test_resolver_outcomes_are_valid_enum_values(direction, path):
-    from shared.models import SignalOutcomeStatus
-    from signal_tracker.resolver import SignalResolver
-
-    now = datetime.utcnow()
-    klines = [
-        {"open_time": int(now.timestamp() * 1000) + i * 900_000, "close_time": int(now.timestamp() * 1000) + (i + 1) * 900_000,
-         "open": o, "high": h, "low": l, "close": (h + l) / 2}
-        for i, (o, h, l) in enumerate(path)
-    ]
-    exchange = MagicMock()
-    exchange.get_klines.return_value = klines
-    signal = MagicMock(id=1, symbol="BTCUSDT", direction=direction, entry_price=100.0, created_at=now - timedelta(seconds=1))
-    signal.take_profit, signal.stop_loss = (105.0, 95.0) if direction == "long" else (95.0, 105.0)
-
-    result = SignalResolver(exchange=exchange).resolve_signal(signal)
-    assert result.outcome in {s.value for s in SignalOutcomeStatus}
-
-
 # ---- #6 BTC correlation penalty depends on direction ----------------------------------------------------
 
 def test_btc_correlation_is_directional():

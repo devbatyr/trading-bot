@@ -20,6 +20,9 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from shared.binance_client import BinanceFuturesClient
+from shared.labeling import (
+    TP1_FRACTION, TP1_R, TP2_FRACTION, TP2_R, TRAIL_ACTIVATION_R, TRAIL_ATR_MULT,
+)
 from shared.timeutil import to_naive_utc
 from shared.config import get_config
 from shared.database import get_db
@@ -114,8 +117,8 @@ class SmartPositionManager:
                     # -------------------------------------------------------------
                     # 1. Partial TP1 (Close 50% at R:R 1:1) + Move SL to Breakeven
                     # -------------------------------------------------------------
-                    if rr_achieved >= 1.0 and not trade.tp1_hit and trade.remaining_quantity > 0:
-                        qty_to_close = round(trade.entry_quantity * 0.50, 4)
+                    if rr_achieved >= TP1_R and not trade.tp1_hit and trade.remaining_quantity > 0:
+                        qty_to_close = round(trade.entry_quantity * TP1_FRACTION, 4)
                         qty_to_close = min(qty_to_close, trade.remaining_quantity)
 
                         # Realize 50% PnL
@@ -146,8 +149,8 @@ class SmartPositionManager:
                     # -------------------------------------------------------------
                     # 2. Partial TP2 (Close 30% at R:R 1:2)
                     # -------------------------------------------------------------
-                    if rr_achieved >= 2.0 and not trade.tp2_hit and trade.remaining_quantity > 0:
-                        qty_to_close = round(trade.entry_quantity * 0.30, 4)
+                    if rr_achieved >= TP2_R and not trade.tp2_hit and trade.remaining_quantity > 0:
+                        qty_to_close = round(trade.entry_quantity * TP2_FRACTION, 4)
                         qty_to_close = min(qty_to_close, trade.remaining_quantity)
 
                         pnl_tp2 = ((current_price - entry) if is_long else (entry - current_price)) * qty_to_close
@@ -173,8 +176,8 @@ class SmartPositionManager:
                     # -------------------------------------------------------------
                     # 3. Dynamic Trailing Stop (1.0 * ATR from extreme)
                     # -------------------------------------------------------------
-                    if trade.trailing_stop_active or (rr_achieved >= 1.5):
-                        trail_distance = 1.0 * atr_14
+                    if trade.trailing_stop_active or (rr_achieved >= TRAIL_ACTIVATION_R):
+                        trail_distance = TRAIL_ATR_MULT * atr_14
                         if is_long:
                             candidate_trail = round(trade.highest_price - trail_distance, 4)
                             if candidate_trail > (trade.stop_loss_price or 0.0):

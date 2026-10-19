@@ -101,8 +101,9 @@ def test_scanner_can_create_signal_again_after_rejection(db, monkeypatch):
 def test_rejected_signal_is_not_a_taken_quadrant():
     from shared.feedback import determine_decision_quadrant
 
-    assert determine_decision_quadrant("rejected", "tp_hit") == "missed_opportunity"
-    assert determine_decision_quadrant("rejected", "sl_hit") == "correct_rejection"
+    # a refusal that is not a selector decision (paused, risk manager, ...) is neither "taken" nor a missed opportunity
+    assert determine_decision_quadrant("rejected", "tp_hit", reject_reason="paused") == "not_decided"
+    assert determine_decision_quadrant("rejected", "sl_hit", reject_reason="selector: x") == "correct_rejection"
 
 
 # ---- /pause (QUIET) stops execution ------------------------------------------------------------------

@@ -5,6 +5,7 @@ from shared.feedback import (
     QUADRANT_FALSE_POSITIVE,
     QUADRANT_MISSED_OPPORTUNITY,
     QUADRANT_NEUTRAL,
+    QUADRANT_NOT_DECIDED,
     QUADRANT_TRUE_POSITIVE,
     DecisionMatrixSummary,
     FeedbackLoopService,
@@ -20,4 +21,5 @@ __all__ = [
     "QUADRANT_MISSED_OPPORTUNITY",
     "QUADRANT_CORRECT_REJECTION",
     "QUADRANT_NEUTRAL",
+    "QUADRANT_NOT_DECIDED",
 ]

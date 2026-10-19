@@ -27,6 +27,7 @@ async def get_feedback_metrics(days: Optional[int] = Query(None, description="Fi
                 "missed_opportunities": summary.missed_opportunities,
                 "correct_rejections": summary.correct_rejections,
                 "neutral": summary.neutral_count,
+                "not_decided": summary.not_decided_count,
                 "total_evaluated": summary.total_evaluated,
             },
             "financial_impact": {

@@ -22,16 +22,20 @@ def test_to_epoch_seconds_treats_naive_as_utc():
     assert to_epoch_seconds(naive.replace(tzinfo=timezone.utc)) == to_epoch_seconds(naive)
 
 
-def test_resolver_window_uses_utc_for_aware_created_at():
+def test_resolver_window_uses_utc_for_aware_signal_ts():
     from unittest.mock import MagicMock
     from signal_tracker.resolver import SignalResolver
 
-    created = datetime(2026, 10, 14, 12, 0, tzinfo=timezone.utc)
-    start_ms = int(created.timestamp() * 1000)
+    signal_ts = datetime(2026, 10, 14, 12, 0, tzinfo=ZoneInfo("Asia/Almaty"))  # aware, not UTC
+    start_ms = int(signal_ts.timestamp() * 1000)
+    bars = [{"open_time": start_ms + i * 900_000, "close_time": start_ms + (i + 1) * 900_000 - 1, "open": 100, "high": 100.5,
+             "low": 99.5, "close": 100} for i in range(16)]
     ex = MagicMock()
-    ex.get_klines.return_value = [{"open_time": start_ms, "close_time": start_ms + 900_000, "open": 100, "high": 101, "low": 99, "close": 100}]
-    sig = MagicMock(id=1, symbol="X", direction="long", entry_price=100.0, take_profit=105.0, stop_loss=95.0, created_at=created)
-    assert SignalResolver(exchange=ex).resolve_signal(sig) is not None  # candle is inside the window
+    ex.get_klines.return_value = bars
+    sig = MagicMock(id=1, symbol="X", direction="long", entry_price=100.0, take_profit=104.0, stop_loss=98.0,
+                    signal_ts=signal_ts, indicators={"atr": 1.0}, card_inputs=None)
+    assert SignalResolver(exchange=ex).resolve_signal(sig).outcome == "neutral"
+    assert ex.get_klines.call_args.kwargs["start_time"] == start_ms
 
 
 def test_time_based_exit_math_with_aware_entry_time():
