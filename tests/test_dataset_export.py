@@ -113,3 +113,17 @@ def test_cli_writes_file(db, tmp_path):
     assert main(["--out", str(out), "--source", "replay"]) == 0
     lines = out.read_text().splitlines()
     assert len(lines) == 3 and all(json.loads(l)["source"] == "replay" for l in lines)
+
+
+def test_cli_manifest(db, tmp_path):
+    import hashlib
+    from api_gateway.dataset_export import main
+
+    seed(db)
+    out = tmp_path / "dataset.jsonl"
+    assert main(["--out", str(out), "--manifest"]) == 0
+    manifest = json.loads((tmp_path / "dataset.jsonl.manifest.json").read_text())
+    assert manifest["rows"] == 5 and manifest["rows_by_source"] == {"replay": 3, "live": 2}
+    assert manifest["rows_by_source_outcome"]["replay:neutral"] == 1
+    assert manifest["sha256"] == hashlib.sha256(out.read_bytes()).hexdigest()
+    assert manifest["replay_run_id"] == "r1" and manifest["schema_version"] == "card_v1" and len(manifest["trading_bot_commit"]) in (7, 40) or manifest["trading_bot_commit"] == "unknown"

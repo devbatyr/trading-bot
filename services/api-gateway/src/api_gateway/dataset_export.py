@@ -7,9 +7,13 @@ One serialisation function (:func:`build_row`) for both sources. Only rows that 
 """
 
 import argparse
+import hashlib
 import heapq
 import json
+import subprocess
 import sys
+from collections import Counter
+from pathlib import Path
 from datetime import date, datetime, timedelta
 from typing import Iterator, Optional
 
@@ -153,14 +157,55 @@ def main(argv=None) -> int:
     parser.add_argument("--to", dest="date_to", type=date.fromisoformat)
     parser.add_argument("--source", default="all", choices=["live", "replay", "all"])
     parser.add_argument("--run-id")
+    parser.add_argument("--manifest", action="store_true", help="also write <out>.manifest.json (counts, period, sha256, git commit)")
     args = parser.parse_args(argv)
     n = 0
+    sha = hashlib.sha256()
+    by_source: Counter = Counter()
+    by_outcome: Counter = Counter()
+    first_ts = last_ts = None
     with open(args.out, "w", encoding="utf-8", newline="\n") as f:
         for line in iter_export(args.source, args.date_from, args.date_to, args.run_id):
             f.write(line)
+            sha.update(line.encode("utf-8"))
+            row = json.loads(line)
             n += 1
+            by_source[row["source"]] += 1
+            by_outcome[f"{row['source']}:{row['labels']['outcome']}"] += 1
+            first_ts, last_ts = first_ts or row["signal_ts"], row["signal_ts"]
     print(f"{n} rows -> {args.out}", file=sys.stderr)
+    if args.manifest:
+        manifest = {
+            "file": Path(args.out).name,
+            "rows": n,
+            "rows_by_source": dict(by_source),
+            "rows_by_source_outcome": dict(by_outcome),
+            "requested": {"from": str(args.date_from) if args.date_from else None, "to": str(args.date_to) if args.date_to else None,
+                          "source": args.source},
+            "signal_ts_first": first_ts,
+            "signal_ts_last": last_ts,
+            "replay_run_id": args.run_id or _latest_run_id(),
+            "schema_version": SCHEMA_VERSION,
+            "sha256": sha.hexdigest(),
+            "trading_bot_commit": _git_commit(),
+            "created_at": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        Path(args.out + ".manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     return 0
+
+
+def _git_commit() -> str:
+    try:
+        root = Path(__file__).resolve().parents[4]
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, stderr=subprocess.DEVNULL).strip()
+    except Exception:
+        return "unknown"
+
+
+def _latest_run_id() -> Optional[str]:
+    with get_db() as db:
+        run = db.query(ReplayRun).filter(ReplayRun.status == "done").order_by(ReplayRun.started_at.desc()).first()
+        return run.run_id if run else None
 
 
 if __name__ == "__main__":
