@@ -36,6 +36,8 @@ secrets:
 
 # News filter model (Nimble behind an Ollama-compatible server)
 nimble:
+  mode: "collect"   # collect: build text cards only; decide: Nimble decides news_block / size
+  enabled: false
   url: "http://llm-server:11434"
   model: "nimble-v3:9b-q4_K_M"
   timeoutSeconds: "3"

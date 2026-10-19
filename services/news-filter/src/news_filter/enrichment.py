@@ -18,7 +18,7 @@ from shared.logger import get_logger
 
 logger = get_logger(__name__)
 
-FNG_URL = "https://api.alternative.me/fng/?limit=1"
+FNG_URL = "https://api.alternative.me/fng/?limit=2"
 BINANCE_ANNOUNCEMENTS_URL = "https://www.binance.com/bapi/composite/v1/public/cms/article/list/query?type=1&pageSize=20&pageNo=1"
 
 NEWS_WINDOW_HOURS = 24
@@ -33,6 +33,7 @@ class NewsItem:
     title: str
     source: str
     published_at: datetime  # aware UTC
+    bullish_votes_pct: Optional[float] = None
 
 
 @dataclass
@@ -110,7 +111,7 @@ class NewsSources:
         for r in raw:
             ts = _parse_time(r.get("ts"))
             if ts and r.get("title"):
-                items.append(NewsItem(title=str(r["title"]), source=source, published_at=ts))
+                items.append(NewsItem(title=str(r["title"]), source=source, published_at=ts, bullish_votes_pct=r.get("votes_pct")))
         return items
 
     # ---- sources ------------------------------------------------------------------------------------------
@@ -123,8 +124,10 @@ class NewsSources:
             async with httpx.AsyncClient(timeout=SOURCE_TIMEOUT) as client:
                 resp = await client.get(FNG_URL, headers={"User-Agent": "TradingBot/1.0"})
             if resp.status_code == 200:
-                item = resp.json().get("data", [{}])[0]
-                result = {"value": int(item["value"]), "classification": item.get("value_classification", "Neutral")}
+                data = resp.json().get("data", [{}])
+                item = data[0]
+                result = {"value": int(item["value"]), "classification": item.get("value_classification", "Neutral"),
+                          "yesterday": int(data[1]["value"]) if len(data) > 1 else None}
                 await self._store(key, result, FNG_CACHE_TTL)
                 return result
         except Exception as e:
@@ -165,7 +168,13 @@ class NewsSources:
                     resp = await client.get(self.config.cryptopanic_url, params=params)
                 if resp.status_code == 200:
                     for r in resp.json().get("results", []):
-                        cached.append({"title": r.get("title", ""), "ts": r.get("published_at") or r.get("created_at")})
+                        votes = r.get("votes") or {}
+                        positive, negative = float(votes.get("positive", 0) or 0), float(votes.get("negative", 0) or 0)
+                        cached.append({
+                            "title": r.get("title", ""),
+                            "ts": r.get("published_at") or r.get("created_at"),
+                            "votes_pct": round(positive / (positive + negative) * 100, 1) if positive + negative > 0 else None,
+                        })
                     await self._store(key, cached, CRYPTOPANIC_CACHE_TTL)
             except Exception as e:
                 logger.warning("Failed to fetch CryptoPanic", asset=asset, error=str(e))

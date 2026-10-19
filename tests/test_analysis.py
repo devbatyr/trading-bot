@@ -120,3 +120,15 @@ def test_live_path_equals_analyze_frame():
     from shared.cards.card_v1 import render_card
 
     assert render_card(live.card_inputs).encode() == render_card(direct.card_inputs).encode()
+
+
+def test_save_signal_stores_signal_ts_and_card_inputs(db):
+    from shared.models import TradeSignal
+    from signal_generator.scanner import MarketScanner
+
+    _, _, res = find_setup()
+    scanner = MarketScanner(async_exchange=MagicMock(), exchange=MagicMock())
+    sid = scanner._save_signal(res)
+    with db() as s:
+        row = s.get(TradeSignal, sid)
+        assert row.signal_ts == AS_OF.replace(tzinfo=None) and row.card_inputs == res.card_inputs.to_dict()

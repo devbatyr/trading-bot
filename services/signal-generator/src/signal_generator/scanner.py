@@ -21,6 +21,7 @@ from shared.models import (
     MarketDataCache,
 )
 from shared.mq import RabbitMQClient, ROUTING_KEY_SIGNAL_RAW
+from shared.timeutil import to_naive_utc
 
 from signal_generator.analysis import (  # noqa: F401  (AnalysisResult is re-exported)
     PERCENTILE_WINDOW_BARS,
@@ -282,6 +283,8 @@ class MarketScanner:
                         indicators=res.indicators,
                         confluences=res.confluences,
                         scan_id=scan_id,
+                        signal_ts=res.signal_ts,
+                        card_inputs=res.card_inputs.to_dict() if res.card_inputs else None,
                     )
                     await mq_client.publish(ROUTING_KEY_SIGNAL_RAW, raw_event)
                     signals_found += 1
@@ -384,6 +387,8 @@ class MarketScanner:
                     btc_correlation_at_signal=result.btc_correlation,
                     leverage=self.config.leverage,
                     expires_at=self._calculate_signal_expiry(),
+                    signal_ts=to_naive_utc(result.signal_ts),
+                    card_inputs=result.card_inputs.to_dict() if result.card_inputs else None,
                 )
 
                 db.add(signal)

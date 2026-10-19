@@ -56,7 +56,10 @@ async def handle_scored_signal(
         logger.error("No signal_id in scored event")
         return
 
-    if body.get("news_block"):
+    # collect mode: news features are only being gathered for the cards; they neither block nor resize trades
+    collect = config.news_filter_mode != "decide"
+
+    if body.get("news_block") and not collect:
         reason = _reject_news_block(signal_id, body)
         await mq_client.publish(
             ROUTING_KEY_SIGNAL_REJECTED,
@@ -65,7 +68,7 @@ async def handle_scored_signal(
         logger.warning("Signal rejected by news block", signal_id=signal_id, symbol=symbol, reason=reason)
         return
 
-    size_factor = config.news_bypass_size_factor if body.get("news_bypassed") else 1.0
+    size_factor = 1.0 if collect or not body.get("news_bypassed") else config.news_bypass_size_factor
 
     try:
         with get_db() as db:

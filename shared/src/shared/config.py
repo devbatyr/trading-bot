@@ -74,6 +74,10 @@ class Config(BaseSettings):
     json_logs: bool = False
 
     # News filter (Nimble decision model behind an Ollama-compatible server, ROADMAP phase 1)
+    # collect: gather news + render the text card, never call Nimble, never block or shrink positions (default).
+    # decide: previous behaviour (Nimble answers decide news_block / size_factor; needs NIMBLE_ENABLED=true).
+    news_filter_mode: str = "collect"
+    nimble_enabled: bool = False
     nimble_url: str = "http://llm-server:11434"
     nimble_model: str = "nimble-v3:9b-q4_K_M"
     nimble_timeout_seconds: float = 3.0

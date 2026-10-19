@@ -32,6 +32,8 @@ data:
   LOG_LEVEL: {{ .Values.global.logLevel | quote }}
   JSON_LOGS: {{ .Values.global.jsonLogs | quote }}
 
+  NEWS_FILTER_MODE: {{ .Values.nimble.mode | quote }}
+  NIMBLE_ENABLED: {{ .Values.nimble.enabled | quote }}
   NIMBLE_URL: {{ .Values.nimble.url | quote }}
   NIMBLE_MODEL: {{ .Values.nimble.model | quote }}
   NIMBLE_TIMEOUT_SECONDS: {{ .Values.nimble.timeoutSeconds | quote }}

@@ -259,7 +259,8 @@ def make_service(ctx, calls, http=None, threshold=0.70):
     from news_filter.service import NewsFilterService
     from shared.config import get_config
 
-    config = get_config().model_copy(update={"news_adverse_block_threshold": threshold, "nimble_model": "test-model"})
+    config = get_config().model_copy(update={
+        "news_adverse_block_threshold": threshold, "nimble_model": "test-model", "news_filter_mode": "decide", "nimble_enabled": True})
     nimble = make_nimble(calls, http=http)
     return NewsFilterService(config, nimble, FakeSources(ctx), RegimeProvider(nimble))
 
@@ -344,13 +345,20 @@ def _scored(sid, **kw):
             "news_block": False, **kw}
 
 
+def _decide_config():
+    from shared.config import get_config
+
+    return get_config().model_copy(update={"news_filter_mode": "decide"})
+
+
 def test_selector_rejects_news_block_without_selecting(db):
     from selector.consumer import handle_scored_signal
     from shared.models import TradeSignal
 
     sid = _add_signal(db)
     mq = FakeMQ()
-    run(handle_scored_signal(_scored(sid, news_block=True, news_features={"status": "ok", "adverse_event_p": 0.93}), mq))
+    run(handle_scored_signal(_scored(sid, news_block=True, news_features={"status": "ok", "adverse_event_p": 0.93}), mq,
+                             _decide_config()))
 
     assert [k for k, _ in mq.published] == ["signal.rejected"]
     event = mq.published[0][1]
@@ -365,7 +373,7 @@ def test_selector_size_factor_for_bypass_and_normal(db):
     from shared.config import get_config
 
     sid = _add_signal(db)
-    config = get_config().model_copy(update={"news_bypass_size_factor": 0.5})
+    config = get_config().model_copy(update={"news_bypass_size_factor": 0.5, "news_filter_mode": "decide"})
     for kwargs, expected in (({"news_bypassed": True, "news_features": {"status": "unavailable"}}, 0.5), ({}, 1.0)):
         mq = FakeMQ()
         run(handle_scored_signal(_scored(sid, **kwargs), mq, config))
@@ -418,3 +426,82 @@ def test_executor_rejects_non_positive_size_factor(db):
     trade, executor, exchange = _execute(db, 0)
     assert trade is None and executor.last_failure[0] == "selector"
     exchange.place_market_order.assert_not_called()
+
+
+# ---- collect mode (default): cards are built, Nimble is not called ---------------------------------------
+
+def _card_inputs():
+    from card_fixtures import golden_inputs
+
+    return golden_inputs().to_dict()
+
+
+def test_collect_mode_builds_card_from_news_and_never_calls_nimble(db):
+    from news_filter.consumer import handle_raw_signal
+    from news_filter.enrichment import NewsItem
+    from news_filter.service import NewsFilterService
+    from shared.cards.card_v1 import CardInputs, news_for_card, render_card
+    from shared.config import get_config
+    from shared.models import TradeSignal
+
+    sid = _add_signal(db)
+    mq = FakeMQ()
+    sig_ts = "2026-10-16T07:15:00Z"
+    now = datetime(2026, 10, 16, 7, 15, tzinfo=timezone.utc)
+    ctx = _ctx(
+        items=[
+            NewsItem("Fresh news", "cryptopanic", now - timedelta(hours=2), 71.0),
+            NewsItem("Too old news", "cryptopanic", now - timedelta(hours=30)),
+            NewsItem("From the future", "cryptopanic", now + timedelta(minutes=20)),
+        ],
+        fng={"value": 61, "classification": "Greed", "yesterday": 55},
+    )
+    config = get_config().model_copy(update={"news_filter_mode": "collect", "nimble_enabled": False})
+    service = NewsFilterService(config, None, FakeSources(ctx), None)
+    body = {**RAW, "signal_id": sid, "signal_ts": sig_ts, "card_inputs": _card_inputs()}
+    run(handle_raw_signal(body, mq, service))
+
+    event = mq.published[0][1]
+    assert event.news_block is False and event.news_features["status"] == "collect" and event.card_schema_version == "card_v1"
+    with db() as s:
+        row = s.get(TradeSignal, sid)
+        titles = [i["title"] for i in row.news_snapshot["items"]]
+        assert titles == ["Fresh news"] and row.news_snapshot["sentiment"]["yesterday"] == 55  # nothing older/newer than the window
+        news, sentiment = news_for_card(row.news_snapshot)
+        assert row.card_text == render_card(CardInputs.from_dict(row.card_inputs or body["card_inputs"]), news, sentiment)
+        assert "Fresh news (CryptoPanic, bullish votes 71%)" in row.card_text and "Too old" not in row.card_text
+        assert row.card_schema_version == "card_v1" and "Fear & Greed index 61 (Greed), yesterday 55." in row.card_text
+
+
+def test_collect_mode_without_news_sources_still_renders_the_card(db):
+    from news_filter.consumer import handle_raw_signal
+    from news_filter.service import NewsFilterService
+    from shared.cards.card_v1 import NO_NEWS
+    from shared.config import get_config
+    from shared.models import TradeSignal
+
+    class BrokenSources:
+        async def gather(self, symbol):
+            raise RuntimeError("all sources down")
+
+    sid = _add_signal(db)
+    mq = FakeMQ()
+    service = NewsFilterService(get_config().model_copy(update={"news_filter_mode": "collect"}), None, BrokenSources(), None)
+    run(handle_raw_signal({**RAW, "signal_id": sid, "signal_ts": "2026-10-16T07:15:00Z", "card_inputs": _card_inputs()}, mq, service))
+
+    assert len(mq.published) == 1  # the signal goes on
+    with db() as s:
+        text = s.get(TradeSignal, sid).card_text
+    assert text.count(NO_NEWS) == 2
+
+
+def test_selector_in_collect_mode_ignores_news_flags(db):
+    from selector.consumer import handle_scored_signal
+    from shared.config import get_config
+
+    sid = _add_signal(db)
+    mq = FakeMQ()
+    config = get_config().model_copy(update={"news_filter_mode": "collect", "news_bypass_size_factor": 0.5})
+    run(handle_scored_signal(_scored(sid, news_block=True, news_bypassed=True), mq, config))
+    key, event = mq.published[0]
+    assert key == "signal.selected" and event.size_factor == 1.0

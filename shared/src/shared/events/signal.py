@@ -35,6 +35,10 @@ class SignalRawEvent(BaseEvent):
     # Candidates of one scanner run share scan_id (selector batches by it)
     scan_id: Optional[str] = None
 
+    # Boundary of the last closed 15m candle the analysis ran on, and the card snapshot (shared.cards.card_v1.CardInputs)
+    signal_ts: Optional[datetime] = None
+    card_inputs: Optional[dict[str, Any]] = None
+
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -67,7 +71,11 @@ class SignalScoredEvent(BaseEvent):
     # p(adverse_event) >= NEWS_ADVERSE_BLOCK_THRESHOLD: selector must not pass the signal on
     news_block: bool = False
 
+    # collect mode: the text card was built and stored on the TradeSignal row
+    card_schema_version: Optional[str] = None
+
     scan_id: Optional[str] = None
+    signal_ts: Optional[datetime] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 

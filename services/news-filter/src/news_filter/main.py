@@ -26,6 +26,8 @@ async def main() -> None:
 
     logger.info(
         "Starting News-Filter Service",
+        mode=config.news_filter_mode,
+        nimble_enabled=config.nimble_enabled,
         nimble_url=config.nimble_url,
         model=config.nimble_model,
         timeout=config.nimble_timeout_seconds,
@@ -46,18 +48,22 @@ async def main() -> None:
         logger.warning("Redis unavailable, caching in memory only", error=str(e))
         redis_client = None
 
-    nimble = NimbleClient(
-        url=config.nimble_url,
-        model=config.nimble_model,
-        timeout_seconds=config.nimble_timeout_seconds,
-        cache_ttl_seconds=config.nimble_cache_ttl_seconds,
-        redis_client=redis_client,
-    )
+    nimble = None
+    regime = None
+    if config.news_filter_mode == "decide" and config.nimble_enabled:
+        nimble = NimbleClient(
+            url=config.nimble_url,
+            model=config.nimble_model,
+            timeout_seconds=config.nimble_timeout_seconds,
+            cache_ttl_seconds=config.nimble_cache_ttl_seconds,
+            redis_client=redis_client,
+        )
+        regime = RegimeProvider(nimble, ttl_seconds=config.nimble_cache_ttl_seconds)
     service = NewsFilterService(
         config=config,
         nimble=nimble,
         sources=NewsSources(redis_client=redis_client, config=config),
-        regime=RegimeProvider(nimble, ttl_seconds=config.nimble_cache_ttl_seconds),
+        regime=regime,
     )
 
     mq_client = await get_rabbitmq_client()
@@ -84,7 +90,8 @@ async def main() -> None:
     finally:
         logger.info("Shutting down News-Filter service...")
         await mq_client.close()
-        await nimble.close()
+        if nimble:
+            await nimble.close()
         if redis_client:
             await redis_client.aclose()
         logger.info("News-Filter service stopped")

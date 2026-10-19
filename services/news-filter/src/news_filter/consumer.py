@@ -25,7 +25,8 @@ async def handle_raw_signal(body: dict[str, Any], mq_client: RabbitMQClient, ser
     logger.info("Processing raw signal in news filter", signal_id=signal_id, symbol=symbol)
 
     t0 = time.time()
-    news_features, news_bypassed, news_block = await service.score(body)
+    result = await service.process(body)
+    news_features, news_bypassed, news_block = result.news_features, result.news_bypassed, result.news_block
 
     if signal_id:
         try:
@@ -33,6 +34,10 @@ async def handle_raw_signal(body: dict[str, Any], mq_client: RabbitMQClient, ser
                 db_signal = db.query(TradeSignal).filter(TradeSignal.id == signal_id).first()
                 if db_signal:
                     db_signal.news_features = news_features
+                    db_signal.news_snapshot = result.news_snapshot
+                    if result.card_text is not None:
+                        db_signal.card_text = result.card_text
+                        db_signal.card_schema_version = result.card_schema_version
                     db.commit()
         except Exception as e:
             logger.error("Failed to store news_features", signal_id=signal_id, error=str(e))
@@ -55,7 +60,9 @@ async def handle_raw_signal(body: dict[str, Any], mq_client: RabbitMQClient, ser
         news_features=news_features,
         news_bypassed=news_bypassed,
         news_block=news_block,
+        card_schema_version=result.card_schema_version,
         scan_id=body.get("scan_id"),
+        signal_ts=body.get("signal_ts"),
     )
     await mq_client.publish(ROUTING_KEY_SIGNAL_SCORED, event)
 
@@ -70,7 +77,9 @@ async def handle_raw_signal(body: dict[str, Any], mq_client: RabbitMQClient, ser
 
         NEWS_FILTER_DURATION_SECONDS.observe(time.time() - t0)
         NEWS_PROCESSED_TOTAL.labels(status=news_features.get("status", "unavailable")).inc()
-        if news_bypassed:
+        if news_features.get("status") == "collect":
+            pass  # Nimble is not consulted in collect mode: no bypass, no probability
+        elif news_bypassed:
             NEWS_BYPASSED_TOTAL.labels(reason="nimble_unavailable").inc()
         else:
             NEWS_ADVERSE_EVENT_PROBABILITY.observe(news_features["adverse_event_p"])

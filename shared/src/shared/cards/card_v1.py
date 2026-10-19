@@ -399,3 +399,34 @@ def render_card(
         news_lines = news_lines[:-1]  # newest first, so the oldest goes
         text = build(news_lines)
     return text
+
+
+# ---- news snapshot -> card inputs --------------------------------------------------------------------------
+# TradeSignal.news_snapshot is stored as fetched (JSON):
+#   {"signal_ts": iso, "items": [{"ts", "title", "source", "scope": symbol|announcement|general, "votes_pct"}],
+#    "sentiment": {"value", "classification", "yesterday"} | null, "errors": [...]}
+# The card shows a bounded selection of it, chosen by this function so a card can be rebuilt from the stored snapshot.
+
+CARD_NEWS_LIMITS = {"symbol": 6, "announcement": 3, "general": 3}
+NEWS_WINDOW_HOURS = 24
+
+
+def news_for_card(snapshot: Optional[dict[str, Any]]) -> tuple[Optional[NewsSnapshot], Optional[SentimentSnapshot]]:
+    if not snapshot:
+        return None, None
+    signal_ts = datetime.strptime(snapshot["signal_ts"], "%Y-%m-%dT%H:%M:%SZ")
+    chosen: list[NewsItemSnapshot] = []
+    seen: set[str] = set()
+    per_scope: dict[str, int] = {}
+    for raw in sorted(snapshot.get("items", []), key=lambda i: i["ts"], reverse=True):
+        ts = datetime.strptime(raw["ts"][:19], "%Y-%m-%dT%H:%M:%S")
+        age_hours = (signal_ts - ts).total_seconds() / 3600
+        if age_hours < 0 or age_hours > NEWS_WINDOW_HOURS:  # nothing newer than the signal, nothing older than 24h
+            continue
+        scope = raw.get("scope", "general")
+        if per_scope.get(scope, 0) >= CARD_NEWS_LIMITS.get(scope, 3) or raw["title"].strip().lower() in seen:
+            continue
+        per_scope[scope] = per_scope.get(scope, 0) + 1
+        seen.add(raw["title"].strip().lower())
+        chosen.append(NewsItemSnapshot(ts=raw["ts"], title=raw["title"], source=raw["source"], bullish_votes_pct=raw.get("votes_pct")))
+    return (NewsSnapshot(chosen) if chosen else None), SentimentSnapshot.from_dict(snapshot.get("sentiment"))
