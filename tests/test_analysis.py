@@ -117,3 +117,6 @@ def test_live_path_equals_analyze_frame():
 
     direct = analyze_frame(pd.DataFrame(k15), pd.DataFrame(k1h), pd.DataFrame(k4h), ctx_for(btc, btc1h))
     assert live is not None and live == direct
+    from shared.cards.card_v1 import render_card
+
+    assert render_card(live.card_inputs).encode() == render_card(direct.card_inputs).encode()
