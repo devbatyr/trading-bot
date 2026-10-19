@@ -483,6 +483,38 @@ class AsyncBinanceFuturesClient:
             for k in klines
         ]
 
+    async def get_klines_paged(
+        self,
+        symbol: str,
+        interval: str,
+        total: int,
+        end_time: Optional[int] = None,
+    ) -> list[dict]:
+        """Last ``total`` candles (ascending), fetched in pages of <= 1500 (the endpoint maximum)."""
+        out: list[dict] = []
+        cursor = end_time
+        while len(out) < total:
+            need = min(1500, total - len(out))
+            page = await self.get_klines(symbol, interval, limit=need, end_time=cursor)
+            if not page:
+                break
+            out = page + out
+            cursor = page[0]["open_time"] - 1
+            if len(page) < need:
+                break  # the exchange has no older data
+        return out[-total:]
+
+    async def get_open_interest_hist(self, symbol: str, period: str = "15m", limit: int = 30) -> list[dict]:
+        """Open-interest history (``sumOpenInterest``), ascending. Binance keeps ~30 days."""
+        async with self.semaphore:
+            r = await self.client.get(
+                "/futures/data/openInterestHist", params={"symbol": symbol, "period": period, "limit": limit}
+            )
+            r.raise_for_status()
+            return [
+                {"timestamp": int(x["timestamp"]), "open_interest": float(x["sumOpenInterest"])} for x in r.json()
+            ]
+
     async def get_funding_rate(self, symbol: str) -> dict:
         """Get current funding rate asynchronously."""
         async with self.semaphore:

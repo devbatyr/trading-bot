@@ -40,7 +40,12 @@ class SignalScheduler:
         # Market scan job (runs every 15 min, checks mode internally)
         self.scheduler.add_job(
             self._scan_job,
-            trigger=IntervalTrigger(minutes=service_config.scan_interval_minutes),
+            # Aligned to candle boundaries (+10 s): the scan analyses the 15m candle that has just closed
+            trigger=(
+                CronTrigger(minute="*/15", second=10)
+                if service_config.scan_interval_minutes == 15
+                else IntervalTrigger(minutes=service_config.scan_interval_minutes)
+            ),
             id="market_scan",
             name="Market Scan",
             replace_existing=True,
