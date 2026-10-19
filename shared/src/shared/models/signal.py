@@ -98,6 +98,13 @@ class TradeSignal(Base):
     selector_model_version: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     decision_source: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # auto / manual_override
 
+    # Text card (docs/training/dataset-contract.md) and the raw news it was built from
+    card_schema_version: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    card_inputs: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    card_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    news_snapshot: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    signal_ts: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)  # boundary of the last closed 15m candle
+
     # Relations
     executed_trade_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("executed_trades.id"), nullable=True

@@ -6,7 +6,7 @@ from datetime import datetime
 from enum import Enum as PyEnum
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from shared.models.base import Base
@@ -43,6 +43,15 @@ class SignalOutcome(Base):
 
     resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     decision_quadrant: Mapped[Optional[str]] = mapped_column(String(30), nullable=True, index=True)
+
+    # Label (shared.labeling.OutcomeLabel); r_multiple excludes fees, fees_r is separate
+    r_multiple: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    mfe_r: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    mae_r: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    bars_to_outcome: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    horizon_hours: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    ambiguous_bar: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    fees_r: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
     # Relations
     signal: Mapped[TradeSignal] = relationship(

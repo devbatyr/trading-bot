@@ -20,6 +20,7 @@ from shared.models.outcome import (
 from shared.models.user import UserSettings
 from shared.models.trader_action import TraderAction
 from shared.models.calibration import CalibrationLog
+from shared.models.replay import ReplayCandidate, ReplayProgress, ReplayRun
 
 __all__ = [
     # Enums
@@ -38,4 +39,7 @@ __all__ = [
     "UserSettings",
     "TraderAction",
     "CalibrationLog",
+    "ReplayRun",
+    "ReplayProgress",
+    "ReplayCandidate",
 ]

@@ -85,7 +85,7 @@ def get_db() -> Generator[Session, None, None]:
 
 
 # Alembic head this code expects. tests/test_schema_version.py keeps it equal to the real head.
-EXPECTED_SCHEMA_REVISION = "006"
+EXPECTED_SCHEMA_REVISION = "007"
 
 
 class SchemaNotReadyError(RuntimeError):
