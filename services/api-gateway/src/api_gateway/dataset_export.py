@@ -22,6 +22,8 @@ from shared.database import get_db
 from shared.models import ReplayCandidate, ReplayRun, SignalOutcome, TradeSignal
 
 TP_HIT_INSTRUCTIONS = "Дойдёт ли цена до take-profit раньше, чем до stop-loss, в течение горизонта сигнала?"
+# docs/training/dataset-contract.md: the JSONL row format is the same in contract 1.0 and 1.1 (1.1 only changed the inference API)
+DATASET_CONTRACT = "1.x"
 QUESTIONS = {"tp_hit": {"type": "noul", "instructions": TP_HIT_INSTRUCTIONS}}
 
 
@@ -186,6 +188,7 @@ def main(argv=None) -> int:
             "signal_ts_last": last_ts,
             "replay_run_id": args.run_id or _latest_run_id(),
             "schema_version": SCHEMA_VERSION,
+            "dataset_contract": DATASET_CONTRACT,
             "sha256": sha.hexdigest(),
             "trading_bot_commit": _git_commit(),
             "created_at": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),

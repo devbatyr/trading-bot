@@ -126,4 +126,4 @@ def test_cli_manifest(db, tmp_path):
     assert manifest["rows"] == 5 and manifest["rows_by_source"] == {"replay": 3, "live": 2}
     assert manifest["rows_by_source_outcome"]["replay:neutral"] == 1
     assert manifest["sha256"] == hashlib.sha256(out.read_bytes()).hexdigest()
-    assert manifest["replay_run_id"] == "r1" and manifest["schema_version"] == "card_v1" and len(manifest["trading_bot_commit"]) in (7, 40) or manifest["trading_bot_commit"] == "unknown"
+    assert manifest["dataset_contract"] == "1.x" and manifest["replay_run_id"] == "r1" and manifest["schema_version"] == "card_v1" and len(manifest["trading_bot_commit"]) in (7, 40) or manifest["trading_bot_commit"] == "unknown"
