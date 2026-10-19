@@ -4,6 +4,7 @@ numba==0.61.2             # via pandas-ta
 numpy==2.2.6              # via numba, pandas, pandas-ta, scipy, signal-generator (services/signal-generator/pyproject.toml)
 pandas==3.0.6             # via pandas-ta, signal-generator (services/signal-generator/pyproject.toml)
 pandas-ta==0.4.71b0       # via signal-generator (services/signal-generator/pyproject.toml)
+pyarrow==26.0.0           # via signal-generator (services/signal-generator/pyproject.toml)
 python-dateutil==2.9.0.post0  # via pandas, -c shared/requirements.txt
 scipy==1.18.1             # via signal-generator (services/signal-generator/pyproject.toml)
 six==1.17.0               # via python-dateutil, -c shared/requirements.txt

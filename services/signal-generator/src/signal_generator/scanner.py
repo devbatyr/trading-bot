@@ -24,7 +24,11 @@ from shared.mq import RabbitMQClient, ROUTING_KEY_SIGNAL_RAW
 from shared.timeutil import to_naive_utc
 
 from signal_generator.analysis import (  # noqa: F401  (AnalysisResult is re-exported)
-    PERCENTILE_WINDOW_BARS,
+    WINDOW_1H,
+    WINDOW_4H,
+    WINDOW_15M,
+    WINDOW_BTC_15M,
+    WINDOW_BTC_1H,
     AnalysisContext,
     AnalysisResult,
     analyze_frame,
@@ -115,8 +119,8 @@ class MarketScanner:
         """BTC 15m (~30 days, for correlation) and 1h (trend) candles, fetched once per scan."""
         try:
             btc_15m, btc_1h = await asyncio.gather(
-                self.async_exchange.get_klines_paged("BTCUSDT", "15m", PERCENTILE_WINDOW_BARS),
-                self.async_exchange.get_klines("BTCUSDT", "1h", limit=100),
+                self.async_exchange.get_klines_paged("BTCUSDT", "15m", WINDOW_BTC_15M + 1),  # +1: the forming candle
+                self.async_exchange.get_klines("BTCUSDT", "1h", limit=WINDOW_BTC_1H + 1),
                 return_exceptions=True,
             )
             df_15m = pd.DataFrame(btc_15m) if not isinstance(btc_15m, Exception) and btc_15m else None
@@ -158,9 +162,9 @@ class MarketScanner:
             as_of_ms = to_utc_ms(as_of)
 
             k_15m, k_1h, k_4h, funding_data, oi_data, oi_hist, liq = await asyncio.gather(
-                self.async_exchange.get_klines_paged(symbol, self.service_config.primary_timeframe, PERCENTILE_WINDOW_BARS),
-                self.async_exchange.get_klines(symbol, "1h", limit=60),
-                self.async_exchange.get_klines(symbol, "4h", limit=50),
+                self.async_exchange.get_klines_paged(symbol, self.service_config.primary_timeframe, WINDOW_15M + 1),
+                self.async_exchange.get_klines(symbol, "1h", limit=WINDOW_1H + 1),
+                self.async_exchange.get_klines(symbol, "4h", limit=WINDOW_4H + 1),
                 self.async_exchange.get_funding_rate(symbol),
                 self.async_exchange.get_open_interest(symbol),
                 self.async_exchange.get_open_interest_hist(symbol, "15m", 20),

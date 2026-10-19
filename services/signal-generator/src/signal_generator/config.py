@@ -46,5 +46,8 @@ class ServiceConfig(BaseSettings):
     btc_correlation_medium_threshold: float = 0.3
     swing_window: int = 50
 
+    # Replay (historical candidate generation)
+    replay_data_dir: str = "~/trading-bot-data/replay"
+
 
 service_config = ServiceConfig()

@@ -34,7 +34,14 @@ INTERVAL_MS = {"15m": 900_000, "1h": 3_600_000, "4h": 14_400_000}
 BARS_PER_DAY_15M = 96
 INDICATOR_WINDOW = 200  # bars used for indicators/regime/structure (same as the original live scanner)
 PERCENTILE_WINDOW_DAYS = 30  # ATR percentile and BTC correlation look back this far when data allows
-PERCENTILE_WINDOW_BARS = PERCENTILE_WINDOW_DAYS * BARS_PER_DAY_15M  # 2880 x 15m bars to fetch
+PERCENTILE_WINDOW_BARS = PERCENTILE_WINDOW_DAYS * BARS_PER_DAY_15M  # 2880 x 15m bars
+# Candle windows analyze_frame looks at (closed candles only). It trims to them itself, so the result does not
+# depend on how many extra candles the caller happens to pass (live fetches one more for the forming candle).
+WINDOW_15M = PERCENTILE_WINDOW_BARS
+WINDOW_1H = 60
+WINDOW_4H = 50
+WINDOW_BTC_15M = PERCENTILE_WINDOW_BARS
+WINDOW_BTC_1H = 100
 
 
 @dataclass
@@ -310,22 +317,26 @@ def analyze_frame(
     """
     as_of = ctx.as_of
     symbol = ctx.symbol
-    full_15m = closed_only(df_15m, "15m", as_of)
-    df_1h = closed_only(df_1h, "1h", as_of)
-    df_4h = closed_only(df_4h, "4h", as_of)
+    def window(df, interval, length):
+        df = closed_only(df, interval, as_of)
+        return df.tail(length).reset_index(drop=True) if df is not None else None
+
+    full_15m = window(df_15m, "15m", WINDOW_15M)
+    df_1h = window(df_1h, "1h", WINDOW_1H)
+    df_4h = window(df_4h, "4h", WINDOW_4H)
     if full_15m is None or len(full_15m) < 50:
         return None
-    df_btc_15m = closed_only(ctx.df_btc_15m, "15m", as_of)
-    df_btc_1h = closed_only(ctx.df_btc_1h, "1h", as_of)
+    df_btc_15m = window(ctx.df_btc_15m, "15m", WINDOW_BTC_15M)
+    df_btc_1h = window(ctx.df_btc_1h, "1h", WINDOW_BTC_1H)
 
     df = full_15m.tail(INDICATOR_WINDOW).reset_index(drop=True)  # indicator window, as in the original scanner
 
+    vol_metrics = VolatilityAnalyzer.analyze(df)
+    if vol_metrics.market_regime == "choppy":  # cheapest rejection first (does not change any result)
+        return None
+
     indicators = calculate_indicators(df)
     higher_tf = determine_higher_tf_trend(df_1h, df_4h)
-
-    vol_metrics = VolatilityAnalyzer.analyze(df)
-    if vol_metrics.market_regime == "choppy":
-        return None
 
     structure_res = MarketStructureAnalyzer.analyze_structure(df, df_1h)
 
@@ -379,7 +390,7 @@ def analyze_frame(
         higher_tf_trend=higher_tf,
         market_structure=structure_res.structure,
         funding_rate=ctx.funding_rate,
-        oi_data={"open_interest": ctx.open_interest},
+        oi_data={"open_interest": ctx.open_interest or 0.0},  # None (unknown) must not crash the scorer
         min_confluence=ctx.min_confluence,
     )
     if not scoring_res.confluence_passed:
