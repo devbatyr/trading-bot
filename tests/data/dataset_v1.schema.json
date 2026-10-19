@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "trading-bot dataset row v1 (docs/training/dataset-contract.md, section 1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "source", "schema_version", "symbol", "direction", "signal_ts", "horizon_hours", "context", "questions", "labels", "decision", "news_present"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^(live:[0-9]+|replay:[^:]+:[0-9]+)$"},
+    "source": {"enum": ["live", "replay"]},
+    "schema_version": {"const": "card_v1"},
+    "symbol": {"type": "string", "pattern": "^\\S+USDT$"},
+    "direction": {"enum": ["long", "short"]},
+    "signal_ts": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "horizon_hours": {"type": "integer", "minimum": 1},
+    "context": {"type": "string", "minLength": 1},
+    "questions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tp_hit"],
+      "properties": {
+        "tp_hit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "instructions"],
+          "properties": {
+            "type": {"const": "noul"},
+            "instructions": {"const": "Дойдёт ли цена до take-profit раньше, чем до stop-loss, в течение горизонта сигнала?"}
+          }
+        }
+      }
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tp_hit", "outcome", "r_multiple", "mfe_r", "mae_r", "bars_to_outcome"],
+      "properties": {
+        "tp_hit": {"type": ["boolean", "null"]},
+        "outcome": {"enum": ["tp_hit", "sl_hit", "neutral"]},
+        "r_multiple": {"type": "number"},
+        "mfe_r": {"type": "number"},
+        "mae_r": {"type": "number"},
+        "bars_to_outcome": {"type": "integer", "minimum": 1}
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "confidence", "approved", "reason"],
+      "properties": {
+        "source": {"type": "string"},
+        "confidence": {"type": "number"},
+        "approved": {"type": ["boolean", "null"]},
+        "reason": {"type": "string"}
+      }
+    },
+    "news_present": {"type": "boolean"}
+  },
+  "allOf": [
+    {"if": {"properties": {"labels": {"properties": {"outcome": {"const": "neutral"}}}}}, "then": {"properties": {"labels": {"properties": {"tp_hit": {"type": "null"}}}}}},
+    {"if": {"properties": {"labels": {"properties": {"outcome": {"const": "tp_hit"}}}}}, "then": {"properties": {"labels": {"properties": {"tp_hit": {"const": true}}}}}},
+    {"if": {"properties": {"labels": {"properties": {"outcome": {"const": "sl_hit"}}}}}, "then": {"properties": {"labels": {"properties": {"tp_hit": {"const": false}}}}}},
+    {"if": {"properties": {"source": {"const": "replay"}}}, "then": {"properties": {"news_present": {"const": false}}}}
+  ]
+}

@@ -1,0 +1,36 @@
+SETUP
+Symbol: SOLUSDT (USDT-M perpetual). Direction: LONG. Timeframe: 15m.
+Entry 142.30, stop-loss 139.80 (-1.76%), take-profit 147.30 (+3.51%), risk/reward 2.0.
+Session: ACTIVE, 2026-10-16 12:15 Asia/Almaty (Friday).
+
+TREND
+EMA 20/50/200 aligned bullish on 15m. 1h trend: bullish. 4h trend: neutral. ADX 27 (trending).
+
+MOMENTUM
+RSI(14) 58, rising from 44 over last 6 bars. MACD histogram positive and expanding. Stochastic RSI 71.
+
+VOLATILITY
+ATR(14) 1.9% of price, 62nd percentile over 30 days. Bollinger width normal, no squeeze.
+
+VOLUME
+Volume 1.6x SMA(20). OBV rising. 24h quote volume 412M USDT.
+
+MARKET STRUCTURE
+Break of structure confirmed on 15m (higher high above 141.90). Last swing low 139.95. Last swing high 141.90.
+
+DERIVATIVES
+Funding rate +0.012% (neutral). Open interest +3.1% over 4h. Liquidations last 1h: 2.4M USDT, 78% shorts.
+
+BTC CONTEXT
+BTC 15m trend bullish, 1h bullish. Correlation(30d) with BTC: 0.81 (high). BTC direction aligned with signal.
+
+SCORE
+Technical score 86.2 of 100. Confluence 6 of 7: ema_alignment, htf_aligned, macd_aligned, volume_expansion, market_structure, funding_favorable.
+
+NEWS (last 24h)
+[2026-10-16 05:40 UTC] Solana Foundation announces Firedancer mainnet rollout schedule. (CryptoPanic, bullish votes 71%)
+[2026-10-15 22:10 UTC] Binance adds SOL/USDT to margin cross 10x list. (Binance announcements)
+No negative events found.
+
+MARKET SENTIMENT
+Fear & Greed index 61 (Greed), yesterday 55.

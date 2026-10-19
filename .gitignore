@@ -44,6 +44,7 @@ ENV/
 *.sqlite
 *.sqlite3
 data/
+!tests/data/
 
 # Logs
 logs/
