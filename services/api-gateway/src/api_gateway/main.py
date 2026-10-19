@@ -9,7 +9,7 @@ from shared.config import get_config
 from shared.database import ensure_schema_ready
 from shared.logger import setup_logging
 
-from api_gateway.routers import signals, positions, stats, account, health, mode, learning
+from api_gateway.routers import signals, positions, stats, account, health, mode, learning, dataset
 
 
 @asynccontextmanager
@@ -53,6 +53,7 @@ def create_app() -> FastAPI:
     app.include_router(account.router, prefix="/api/v1/account", tags=["account"])
     app.include_router(mode.router, prefix="/api/v1/mode", tags=["mode"])
     app.include_router(learning.router, prefix="/api/v1/learning", tags=["learning"])
+    app.include_router(dataset.router, prefix="/api/v1/dataset", tags=["dataset"])
 
     # Prometheus metrics endpoint
     from prometheus_client import generate_latest, CONTENT_TYPE_LATEST

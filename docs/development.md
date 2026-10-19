@@ -161,7 +161,7 @@ alembic upgrade head
 ## Тесты
 
 ```bash
-pip install -e shared pytest fastapi uvicorn httpx pandas numpy pandas-ta scipy apscheduler python-telegram-bot matplotlib
+pip install -e shared pytest jsonschema pyarrow fastapi uvicorn httpx pandas numpy pandas-ta scipy apscheduler python-telegram-bot matplotlib
 python -m pytest tests -q   # SQLite, без внешних сервисов
 ```
 

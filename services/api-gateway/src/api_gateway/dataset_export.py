@@ -1,0 +1,167 @@
+"""JSONL dataset export (docs/training/dataset-contract.md, section 1) shared by the HTTP endpoint and the CLI.
+
+One serialisation function (:func:`build_row`) for both sources. Only rows that carry a label are exported, ordered by
+``signal_ts`` (no shuffling, no split: the training side splits strictly by time).
+
+  python -m api_gateway.dataset_export --out dataset.jsonl --from 2026-01-01 --to 2026-10-18 --source all
+"""
+
+import argparse
+import heapq
+import json
+import sys
+from datetime import date, datetime, timedelta
+from typing import Iterator, Optional
+
+from shared.cards.card_v1 import SCHEMA_VERSION, news_for_card
+from shared.database import get_db
+from shared.models import ReplayCandidate, ReplayRun, SignalOutcome, TradeSignal
+
+TP_HIT_INSTRUCTIONS = "Дойдёт ли цена до take-profit раньше, чем до stop-loss, в течение горизонта сигнала?"
+QUESTIONS = {"tp_hit": {"type": "noul", "instructions": TP_HIT_INSTRUCTIONS}}
+
+
+def _iso(ts: datetime) -> str:
+    return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _tp_hit(outcome: str) -> Optional[bool]:
+    return {"tp_hit": True, "sl_hit": False}.get(outcome)  # neutral -> null
+
+
+def build_row(
+    *,
+    row_id: str,
+    source: str,
+    schema_version: str,
+    symbol: str,
+    direction: str,
+    signal_ts: datetime,
+    horizon_hours: int,
+    context: str,
+    outcome: str,
+    r_multiple: float,
+    mfe_r: float,
+    mae_r: float,
+    bars_to_outcome: int,
+    decision: dict,
+    news_present: bool,
+) -> dict:
+    """The single serialisation of a dataset row. ``decision`` is never part of ``context``."""
+    return {
+        "id": row_id,
+        "source": source,
+        "schema_version": schema_version,
+        "symbol": symbol,
+        "direction": direction,
+        "signal_ts": _iso(signal_ts),
+        "horizon_hours": horizon_hours,
+        "context": context,
+        "questions": QUESTIONS,
+        "labels": {
+            "tp_hit": _tp_hit(outcome),
+            "outcome": outcome,
+            "r_multiple": r_multiple,
+            "mfe_r": mfe_r,
+            "mae_r": mae_r,
+            "bars_to_outcome": bars_to_outcome,
+        },
+        "decision": decision,
+        "news_present": news_present,
+    }
+
+
+def _window(date_from: Optional[date], date_to: Optional[date]) -> tuple[Optional[datetime], Optional[datetime]]:
+    lo = datetime(date_from.year, date_from.month, date_from.day) if date_from else None
+    hi = datetime(date_to.year, date_to.month, date_to.day) + timedelta(days=1) if date_to else None
+    return lo, hi
+
+
+def live_rows(db, date_from: Optional[date], date_to: Optional[date]) -> Iterator[tuple[datetime, str, dict]]:
+    lo, hi = _window(date_from, date_to)
+    q = (
+        db.query(TradeSignal, SignalOutcome)
+        .join(SignalOutcome, SignalOutcome.signal_id == TradeSignal.id)
+        .filter(TradeSignal.card_text != None, TradeSignal.signal_ts != None, SignalOutcome.r_multiple != None)  # noqa: E711
+    )
+    if lo:
+        q = q.filter(TradeSignal.signal_ts >= lo)
+    if hi:
+        q = q.filter(TradeSignal.signal_ts < hi)
+    for sig, out in q.order_by(TradeSignal.signal_ts, TradeSignal.id).yield_per(500):
+        news, _ = news_for_card(sig.news_snapshot)
+        decision = {
+            "source": sig.selector_model_version or "none",
+            "confidence": sig.confidence_score,
+            "approved": sig.status in ("approved", "executed"),
+            "reason": sig.reject_reason or "selected",
+        }
+        yield sig.signal_ts, f"live:{sig.id}", build_row(
+            row_id=f"live:{sig.id}", source="live", schema_version=sig.card_schema_version or SCHEMA_VERSION,
+            symbol=sig.symbol, direction=sig.direction, signal_ts=sig.signal_ts, horizon_hours=out.horizon_hours or out.window_hours,
+            context=sig.card_text, outcome=out.outcome, r_multiple=out.r_multiple, mfe_r=out.mfe_r, mae_r=out.mae_r,
+            bars_to_outcome=out.bars_to_outcome, decision=decision, news_present=news is not None,
+        )
+
+
+def replay_rows(db, date_from: Optional[date], date_to: Optional[date], run_id: Optional[str]) -> Iterator[tuple[datetime, str, dict]]:
+    lo, hi = _window(date_from, date_to)
+    if run_id is None:  # newest finished run
+        latest = db.query(ReplayRun).filter(ReplayRun.status == "done").order_by(ReplayRun.started_at.desc()).first()
+        if latest is None:
+            return
+        run_id = latest.run_id
+    q = db.query(ReplayCandidate).filter(ReplayCandidate.run_id == run_id, ReplayCandidate.outcome != None)  # noqa: E711
+    if lo:
+        q = q.filter(ReplayCandidate.signal_ts >= lo)
+    if hi:
+        q = q.filter(ReplayCandidate.signal_ts < hi)
+    for c in q.order_by(ReplayCandidate.signal_ts, ReplayCandidate.symbol).yield_per(500):
+        # No decision rule exists before phase 3: say so explicitly (contract deviation, see docs/training/card-v1-notes.md)
+        decision = {"source": "none", "confidence": c.confidence, "approved": None, "reason": "no_rule_yet"}
+        yield c.signal_ts, f"replay:{c.run_id}:{c.n}", build_row(
+            row_id=f"replay:{c.run_id}:{c.n}", source="replay", schema_version=c.card_schema_version, symbol=c.symbol,
+            direction=c.direction, signal_ts=c.signal_ts, horizon_hours=c.horizon_hours, context=c.card_text, outcome=c.outcome,
+            r_multiple=c.r_multiple, mfe_r=c.mfe_r, mae_r=c.mae_r, bars_to_outcome=c.bars_to_outcome, decision=decision,
+            news_present=False,
+        )
+
+
+def iter_export(
+    source: str = "all",
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    run_id: Optional[str] = None,
+) -> Iterator[str]:
+    """JSONL lines, ordered by signal_ts (ties: live before replay, then id)."""
+    if source not in ("live", "replay", "all"):
+        raise ValueError("source must be live, replay or all")
+    with get_db() as db:
+        streams = []
+        if source in ("live", "all"):
+            streams.append(live_rows(db, date_from, date_to))
+        if source in ("replay", "all"):
+            streams.append(replay_rows(db, date_from, date_to, run_id))
+        for _ts, _id, row in heapq.merge(*streams, key=lambda t: (t[0], t[1])):
+            yield json.dumps(row, ensure_ascii=False) + "\n"
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--from", dest="date_from", type=date.fromisoformat)
+    parser.add_argument("--to", dest="date_to", type=date.fromisoformat)
+    parser.add_argument("--source", default="all", choices=["live", "replay", "all"])
+    parser.add_argument("--run-id")
+    args = parser.parse_args(argv)
+    n = 0
+    with open(args.out, "w", encoding="utf-8", newline="\n") as f:
+        for line in iter_export(args.source, args.date_from, args.date_to, args.run_id):
+            f.write(line)
+            n += 1
+    print(f"{n} rows -> {args.out}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
