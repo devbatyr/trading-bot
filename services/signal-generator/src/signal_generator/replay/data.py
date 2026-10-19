@@ -24,6 +24,7 @@ BASE = "https://data.binance.vision/data/futures/um"
 LISTING = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
 KLINE_COLUMNS = ["open_time", "open", "high", "low", "close", "volume", "close_time", "quote_volume", "trades",
                  "taker_buy_volume", "taker_buy_quote_volume"]
+DAILY_FALLBACK_DAYS = 10  # monthly archives appear within days after a month ends; before that use daily ones
 NEGATIVE_CACHE_AFTER_DAYS = 60  # a missing archive older than this will never appear
 
 
@@ -140,6 +141,11 @@ class BinanceVision:
         raw = self._download_csv(url) if next_month(month) <= self.today else None
         if raw is not None:
             df = _normalise_klines(raw)
+            complete = True
+        elif next_month(month) <= self.today and (self.today - next_month(month)).days > DAILY_FALLBACK_DAYS:
+            # A finished month whose monthly archive is missing has no data (symbol not listed yet / delisted):
+            # do not probe 30 daily archives that cannot exist.
+            df = pd.DataFrame(columns=KLINE_COLUMNS)
             complete = True
         else:
             days = [month + timedelta(days=i) for i in range((next_month(month) - month).days) if month + timedelta(days=i) < self.today]

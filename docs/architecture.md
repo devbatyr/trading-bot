@@ -143,6 +143,10 @@
 отвечает `403`. При `true` approve публикует `signal.selected` с `decision_source="manual_override"` (тот же путь через
 `order-executor` и риск-менеджер), reject пишет `decision_source="manual_override"` и `signal.rejected`.
 
+### Карточки, разметка и датасет (Фаза 2)
+
+`signal-generator` (`analyze_frame`, только закрытые свечи) → `signal.raw` с `card_inputs` и `signal_ts` → `news-filter` (режим `collect`: новости на момент сигнала, `render_card`) → `TradeSignal.card_text`. `signal-tracker` размечает все сигналы по R-multiple (`shared.labeling`). Replay (`python -m signal_generator.replay`) выполняет тот же анализ по истории и кладёт размеченные карточки в `replay_candidates`. `GET /api/v1/dataset/export` отдаёт живые и replay-строки одним JSONL по контракту `docs/training/dataset-contract.md`. Подробности: `docs/training/card-v1-notes.md`.
+
 ### Дополнительные сервисные события:
 - `trigger.scan` (api-gateway / telegram-bot) ──► `signal-generator` (немедленный скан)
 - `position.close_request` (api-gateway / telegram-bot, `/close`) ──► `order-executor` (принудительное закрытие)

@@ -1,5 +1,9 @@
 # News-Filter Service
 
+> **Режим по умолчанию — `collect` (с Фазы 2).** `NEWS_FILTER_MODE=collect`, `NIMBLE_ENABLED=false`: сервис собирает новости и Fear & Greed на момент `signal_ts`, сохраняет их в `TradeSignal.news_snapshot`, строит текстовую карточку `card_v1` единой функцией `shared.cards.card_v1.render_card` и сохраняет `card_text` / `card_schema_version`. **Nimble не вызывается**, `news_block` всегда `false`, на размер позиции `news_bypassed` не влияет (селектор в `collect` игнорирует оба флага). Если источники новостей недоступны, карточка всё равно строится (секции NEWS и MARKET SENTIMENT содержат `No news data available for this period.`), сигнал идёт дальше. Режим `decide` (решения по Nimble, описаны ниже) сохранён для Фазы 6.
+
+В карточку попадают только новости с временем публикации в `(signal_ts − 24 ч, signal_ts]`; сырой снимок хранится целиком, карточка может быть пересобрана из `card_inputs` + `news_snapshot`.
+
 Новостные признаки для торговых сигналов на decision-модели **Nimble** (Фаза 1 в `ROADMAP.md`). Сервис не генерирует
 текст: на каждый сигнал он задаёт модели фиксированный набор типизированных вопросов и получает **вероятности по
 вариантам**. Результат пишется в `TradeSignal.news_features` и уходит дальше в `signal.scored`.

@@ -154,6 +154,23 @@ alembic upgrade head
 
 Без настоящего Nimble: `python tests/fake_nimble.py --port 11434` (keyword-фейк) или e2e-оверлей `docker compose -f docker-compose.yml -f tests/e2e/docker-compose.fake-nimble.yml up -d` (`FAKE_HACK_ASSETS=ETH,SOL` — «хак» в новостях этих активов). Проверка модели: `python scripts/validate_nimble.py --url http://llm-server:11434 --bench 60`.
 
+## Replay и датасет (Фаза 2)
+
+Replay прогоняет ту же `analyze_frame`, что и боевой сканер, по историческим свечам Binance USD-M (данные — публичные архивы `data.binance.vision`, ключи не нужны), строит карточки `card_v1`, размечает исходы и пишет всё в `replay_candidates` (боевые таблицы не затрагиваются).
+
+```bash
+export DATABASE_URL=postgresql+psycopg2://trading:trading@localhost:5432/trading   # после alembic upgrade head
+python -m signal_generator.replay run --from 2026-01-01 --to 2026-10-18 --workers 4   # кэш: REPLAY_DATA_DIR (~/trading-bot-data/replay)
+python -m signal_generator.replay run --from 2026-03-01 --to 2026-03-31 --symbols BTCUSDT --workers 1   # быстрая проверка (~30 с)
+```
+Прогон возобновляем: повторный запуск с тем же `--run-id` пропускает готовые шарды `<REPLAY_DATA_DIR>/runs/<run_id>/shards/<symbol>/<YYYY-MM>.jsonl` и даёт идентичный результат. Вселенная — топ-50 USDT-перпетуалов по обороту за 30 дней до начала каждого месяца (включая позже делистингованные), список по месяцам лежит в `replay_runs.universe`. Дедупликация: пока по символу есть «активный» сигнал (до исхода по метке или конца горизонта), новый не создаётся. По умолчанию действует тот же сессионный фильтр, что и в бою (расписание по `as_of`); `--no-session-gate` отключает его.
+
+Экспорт датасета (контракт `docs/training/dataset-contract.md`):
+```bash
+curl 'localhost:8000/api/v1/dataset/export?source=all&from=2026-01-01&to=2026-10-18' > dataset.jsonl
+python -m api_gateway.dataset_export --out dataset.jsonl --from 2026-01-01 --to 2026-10-18 --source all   # без HTTP
+```
+
 ## Сборка образов
 
 Зависимости закреплены в `shared/requirements.txt` и `services/*/requirements.txt` (`uv pip compile --python-version 3.12 --python-platform linux`). Слой с зависимостями кэшируется и меняется только вместе с requirements. На медленном канале собирайте образы по одному: `COMPOSE_PARALLEL_LIMIT=1 docker compose build`.
