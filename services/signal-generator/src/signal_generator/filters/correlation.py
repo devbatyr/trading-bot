@@ -47,14 +47,19 @@ class DirectionalBTCCorrelation:
         if abs_corr < 0.3:
             return 0.0, f"Decoupled from BTC (corr={correlation:.2f})"
 
-        # Determine alignment
+        # Determine alignment. For a negatively correlated asset the expected
+        # move is the opposite of the BTC trend, so BTC bullish favours shorts.
         btc_is_bull = btc_trend == "bullish"
         btc_is_bear = btc_trend == "bearish"
+        if correlation < 0:
+            expected_up, expected_down = btc_is_bear, btc_is_bull
+        else:
+            expected_up, expected_down = btc_is_bull, btc_is_bear
         setup_is_long = direction == "long"
         setup_is_short = direction == "short"
 
-        aligned = (setup_is_long and btc_is_bull) or (setup_is_short and btc_is_bear)
-        opposed = (setup_is_long and btc_is_bear) or (setup_is_short and btc_is_bull)
+        aligned = (setup_is_long and expected_up) or (setup_is_short and expected_down)
+        opposed = (setup_is_long and expected_down) or (setup_is_short and expected_up)
 
         if abs_corr >= 0.7:
             if aligned:
