@@ -23,11 +23,14 @@ Window: bars whose ``open_time`` is >= ``signal_ts`` (the first bar AFTER the si
 < ``signal_ts + horizon``. A bar that opened before ``signal_ts`` never participates.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-import pandas as pd
+if TYPE_CHECKING:  # pandas is only needed by callers that build the frame (signal-tracker, replay); order-executor imports the constants
+    import pandas as pd
 
 TP1_R = 1.0
 TP1_FRACTION = 0.5

@@ -18,7 +18,10 @@ RUN pip install --no-cache-dir -r /tmp/shared-requirements.txt
 COPY shared/ /app/shared/
 RUN pip install --no-deps -e /app/shared
 
-# Copy and install service
+# Service dependencies (pinned), then the service itself
+COPY services/signal-tracker/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+
 COPY services/signal-tracker/pyproject.toml .
 COPY services/signal-tracker/src/ ./src/
 RUN pip install --no-deps -e .

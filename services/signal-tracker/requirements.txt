@@ -1,0 +1,4 @@
+numpy==2.5.4              # via pandas
+pandas==3.0.6             # via signal-tracker (services/signal-tracker/pyproject.toml)
+python-dateutil==2.9.0.post0  # via pandas, -c shared/requirements.txt
+six==1.17.0               # via python-dateutil, -c shared/requirements.txt
