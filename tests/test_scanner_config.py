@@ -362,3 +362,92 @@ def test_default_config_has_no_override_and_live_services_refuse_it(tmp_path, mo
         MarketScanner(async_exchange=MagicMock(), exchange=MagicMock(), scanner_config=control())
     with pytest.raises(ValueError):
         ScannerConfig(direction_override="inverse")
+
+
+# ---- trend filter and direction_override = trend ----------------------------------------------------------------------
+
+def trend_cfg(**kw):
+    from shared.scanner_config import ScannerConfig
+
+    return ScannerConfig(experiment_id="T", base_timeframe="1h", trend_filter_days=20, **kw)
+
+
+def test_trend_return_ignores_the_forming_daily_candle_and_needs_enough_history():
+    import pandas as pd
+    from signal_generator.analysis import trend_direction, trend_return
+
+    as_of = datetime(2026, 10, 14, 10, 0, tzinfo=timezone.utc)
+    last_closed_open = ms(as_of.replace(hour=0)) - D1
+    opens = [last_closed_open - (24 - i) * D1 for i in range(25)] + [ms(as_of.replace(hour=0))]  # the last one is forming at 10:00
+    closes = [100.0 + i for i in range(25)] + [1.0]  # a crash in the forming candle must not count
+    df = pd.DataFrame({"open_time": opens, "close": closes})
+    assert trend_return(df, 20, as_of) == pytest.approx(124.0 / 104.0 - 1)
+    assert trend_direction(trend_return(df, 20, as_of)) == "long"
+    assert trend_return(df, 30, as_of) is None  # not enough closed candles
+    flat = pd.DataFrame({"open_time": opens[:-1], "close": [100.0] * 25})
+    assert trend_direction(trend_return(flat, 20, as_of)) is None  # exactly 0 -> dropped
+    # at 00:00 sharp the candle that just closed is included
+    midnight = as_of.replace(hour=0)
+    assert trend_return(df, 20, midnight) == pytest.approx(124.0 / 104.0 - 1)
+
+
+def test_trend_filter_keeps_only_signals_that_agree_with_the_20_day_return():
+    from signal_generator.analysis import trend_direction, trend_return
+    from signal_generator.replay.engine import replay_steps
+
+    sol, btc, rows = find(WED, one_hour(), hours=40)
+    plain = settings(one_hour())
+    kept, _ = replay_steps(sol, btc, WED, WED + timedelta(hours=40), settings(trend_cfg()), tick_size=0.01)
+    ret = trend_return(sol.k1d, 20, WED)
+    want = trend_direction(ret)
+    assert all(r["direction"] == want for r in kept)
+    base, _ = replay_steps(sol, btc, WED, WED + timedelta(hours=40), plain, tick_size=0.01)
+    assert len(kept) <= len(base) and base
+    if want:
+        assert any(r["direction"] != want for r in base) or len(kept) == len(base)  # the filter removes the disagreeing ones only
+
+
+def test_direction_override_trend_sets_the_direction_to_the_sign_and_mirrors_levels():
+    from signal_generator.analysis import trend_direction, trend_return
+    from signal_generator.replay.engine import replay_steps
+
+    sol, btc, _ = find(WED, one_hour(), hours=40)
+    cfg = trend_cfg(direction_override="trend")
+    rows, _ = replay_steps(sol, btc, WED, WED + timedelta(hours=40), settings(cfg), tick_size=0.01)
+    want = trend_direction(trend_return(sol.k1d, 20, WED))
+    assert rows and all(r["direction"] == want for r in rows)
+    assert all((r["stop_loss"] < r["entry_price"]) == (want == "long") for r in rows)
+    # no scanner trend filter in this control: every scanner point of the unfiltered run is a point here (before dedupe shifts)
+    base, _ = replay_steps(sol, btc, WED, WED + timedelta(hours=40), settings(one_hour()), tick_size=0.01)
+    assert rows[0]["signal_ts"] == base[0]["signal_ts"]
+
+
+def test_control_applies_the_trend_filter_first_then_the_coin():
+    from signal_generator.analysis import trend_direction, trend_return
+    from signal_generator.replay.engine import random_direction, replay_steps
+
+    sol, btc, _ = find(WED, one_hour(), hours=40)
+    filtered, _ = replay_steps(sol, btc, WED, WED + timedelta(hours=40), settings(trend_cfg()), tick_size=0.01)
+    ctl, _ = replay_steps(sol, btc, WED, WED + timedelta(hours=40), settings(trend_cfg(direction_override="random", direction_seed=5)), tick_size=0.01)
+    # same points as the filtered experiment until a flipped trade closes at another time than the original (dedupe then shifts
+    # later points: the runs are paired by construction, not point for point)
+    assert ctl and [r["signal_ts"] for r in ctl][:3] == [r["signal_ts"] for r in filtered][:3]
+    for r in ctl:
+        assert r["direction"] == random_direction(5, "SOLUSDT", datetime.strptime(r["signal_ts"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc))
+
+
+def test_trend_config_validation_and_live_refusal(tmp_path, monkeypatch):
+    from shared.scanner_config import ScannerConfig, load_scanner_config
+
+    with pytest.raises(ValueError):
+        ScannerConfig(trend_filter_days=20)  # 15m base has no 1d frame
+    with pytest.raises(ValueError):
+        ScannerConfig(base_timeframe="1h", direction_override="trend")  # needs trend_filter_days
+    assert ScannerConfig(base_timeframe="1h", trend_filter_days=20).lookback_days() >= 52
+    p = tmp_path / "t.json"
+    p.write_text(json.dumps({"base_timeframe": "1h", "trend_filter_days": 20, "direction_override": "trend"}))
+    monkeypatch.setenv("SCANNER_CONFIG_PATH", str(p))
+    with pytest.raises(ValueError):
+        load_scanner_config()
+    p.write_text(json.dumps({"base_timeframe": "1h", "trend_filter_days": 20}))
+    assert load_scanner_config().trend_filter_days == 20  # the filter itself is allowed live

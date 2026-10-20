@@ -127,6 +127,22 @@ def blocked_by_daily_limit(config: ScannerConfig, last_signal_ts: Optional[datet
     return last_signal_ts.astimezone(timezone.utc).date() == as_of.astimezone(timezone.utc).date()
 
 
+def trend_return(df_1d: Optional[pd.DataFrame], days: int, as_of: datetime) -> Optional[float]:
+    """Return over the last ``days`` CLOSED daily candles: close of the last closed 1d / close ``days`` candles earlier - 1.
+    None when there are not enough closed candles. The forming candle never counts. Shared by replay and the live scanner."""
+    closed = closed_only(df_1d, "1d", as_of)
+    if closed is None or len(closed) < days + 1:
+        return None
+    return float(closed["close"].iloc[-1]) / float(closed["close"].iloc[-1 - days]) - 1.0
+
+
+def trend_direction(ret: Optional[float]) -> Optional[str]:
+    """long / short by the sign of the return; None for exactly 0 or unknown (the signal is dropped)."""
+    if ret is None or ret == 0:
+        return None
+    return "long" if ret > 0 else "short"
+
+
 def closed_only(df: Optional[pd.DataFrame], interval: str, as_of: datetime) -> Optional[pd.DataFrame]:
     """Drop every candle that has not closed by ``as_of`` (forming candle, anything from the future)."""
     if df is None or len(df) == 0:
@@ -392,6 +408,9 @@ def analyze_frame(
     if not dir_res.direction:
         return None
     direction = dir_res.direction
+    if config.trend_filter_days and config.direction_override != "trend":  # (override "trend" takes every scanner point: replay-only control)
+        if trend_direction(trend_return(df_4h, config.trend_filter_days, as_of)) != direction:
+            return None
 
     if structure_res.bos and not structure_res.choch:
         if direction == "long" and "bearish" in structure_res.structure:

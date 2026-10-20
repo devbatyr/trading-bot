@@ -46,9 +46,10 @@ class ScannerConfig:
     skip_weekends: bool = False  # Saturday / Sunday UTC of as_of
     one_signal_per_symbol_per_day: bool = False  # UTC day of signal_ts
     min_atr_pct: Optional[float] = None  # base-timeframe ATR(14) as % of price at as_of
+    trend_filter_days: Optional[int] = None  # keep a signal only if its direction == sign of the return over the last N CLOSED daily candles
 
     # --- replay-only control (E05): replace the scanner's direction by a deterministic coin per (symbol, signal_ts) ---
-    direction_override: Optional[str] = None  # None | "random"; the live services refuse a config that sets it
+    direction_override: Optional[str] = None  # None | "random" | "trend" (sign of the N-day return, N = trend_filter_days); live refuses it
     direction_seed: int = 0
 
     position_policy: PositionPolicy = field(default_factory=PositionPolicy)
@@ -70,8 +71,15 @@ class ScannerConfig:
                 raise ValueError("higher_timeframes must be two of 15m/1h/4h/1d")
             if any(TIMEFRAME_MS[t] <= TIMEFRAME_MS[self.base_timeframe] for t in self.higher_timeframes):
                 raise ValueError("higher timeframes must be longer than the base timeframe")
-        if self.direction_override not in (None, "random"):
-            raise ValueError("direction_override must be null or 'random'")
+        if self.direction_override not in (None, "random", "trend"):
+            raise ValueError("direction_override must be null, 'random' or 'trend'")
+        if self.direction_override == "trend" and not self.trend_filter_days:
+            raise ValueError("direction_override 'trend' needs trend_filter_days")
+        if self.trend_filter_days is not None:
+            if self.trend_filter_days < 1:
+                raise ValueError("trend_filter_days must be >= 1")
+            if self.higher[1] != "1d" or self.htf2_window_bars < self.trend_filter_days + 1:
+                raise ValueError("trend_filter_days needs 1d as the second higher timeframe and htf2_window_bars >= trend_filter_days + 1")
         for name in ("sl_atr_mult", "min_sl_pct", "min_risk_reward", "min_atr_pct"):
             value = getattr(self, name)
             if value is not None and value <= 0:
@@ -108,7 +116,7 @@ class ScannerConfig:
         day = TIMEFRAME_MS["1d"]
         htf = max(self.htf1_window_bars * TIMEFRAME_MS[self.higher[0]], self.htf2_window_bars * TIMEFRAME_MS[self.higher[1]],
                   self.btc_htf_window_bars * TIMEFRAME_MS[self.higher[0]])
-        return max(minimum, self.percentile_window_days + 2, -(-htf // day) + 2)
+        return max(minimum, self.percentile_window_days + 2, -(-htf // day) + 2, (self.trend_filter_days or 0) + 3)
 
     def intervals_needed(self) -> list[str]:
         """Candle intervals replay/live must have for this config (base, the two higher ones, and the label bars)."""

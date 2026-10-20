@@ -19,7 +19,7 @@ from shared.labeling import label_outcome
 from shared.scanner_config import TIMEFRAME_MS, ScannerConfig
 from shared.session_mode import get_auto_mode
 
-from signal_generator.analysis import AnalysisContext, analyze_frame, blocked_by_daily_limit
+from signal_generator.analysis import AnalysisContext, analyze_frame, blocked_by_daily_limit, trend_direction, trend_return
 
 M15_MS = TIMEFRAME_MS["15m"]
 H1_MS = TIMEFRAME_MS["1h"]
@@ -134,12 +134,17 @@ def random_direction(seed: int, symbol: str, signal_ts: datetime) -> str:
     return "long" if hashlib.sha256(key.encode()).digest()[0] & 1 == 0 else "short"
 
 
-def apply_direction_override(result, cfg: ScannerConfig, symbol: str, as_of: datetime):
+def apply_direction_override(result, cfg: ScannerConfig, symbol: str, as_of: datetime, df_1d=None):
     """E05 control: keep the signal point, entry, stop and target distances; the direction is a coin flip and the levels are
     mirrored around the entry (same distances, same R:R). The card keeps the scanner's other fields (replay-only, never exported)."""
-    if cfg.direction_override != "random":
+    if cfg.direction_override is None:
         return result
-    direction = random_direction(cfg.direction_seed, symbol, as_of)
+    if cfg.direction_override == "trend":  # pure momentum at the scanner's signal points; None = no direction -> the point is dropped
+        direction = trend_direction(trend_return(df_1d, cfg.trend_filter_days, as_of))
+        if direction is None:
+            return None
+    else:
+        direction = random_direction(cfg.direction_seed, symbol, as_of)
     if direction == result.direction:
         return result
     entry = result.entry_price
@@ -212,7 +217,9 @@ def replay_steps(
         )
         if result is None:
             continue
-        result = apply_direction_override(result, cfg, symbol, as_of)
+        result = apply_direction_override(result, cfg, symbol, as_of, series.window(htf2, as_of_ms, cfg.htf2_window_bars))
+        if result is None:
+            continue
 
         card_text = render_card(result.card_inputs, None, None)
         label = label_outcome(
