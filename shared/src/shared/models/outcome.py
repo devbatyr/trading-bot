@@ -52,6 +52,12 @@ class SignalOutcome(Base):
     horizon_hours: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     ambiguous_bar: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     fees_r: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # Contract 1.2 label fields (NULL = labelled before migration 008, such rows are not exported)
+    reach_1r: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    taker_fills: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    maker_fills: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    taker_notional_r: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    maker_notional_r: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
     # Relations
     signal: Mapped[TradeSignal] = relationship(

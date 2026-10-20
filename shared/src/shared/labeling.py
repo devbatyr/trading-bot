@@ -51,7 +51,16 @@ class OutcomeLabel:
     bars_to_outcome: int  # 1-based bar of the exit; for neutral the number of bars in the window
     horizon_hours: int
     ambiguous_bar: bool
-    fees_r: float  # cost of taker fees in R (>= 0); net R = r_multiple - fees_r
+    fees_r: float  # cost of fees in R (>= 0); net R = r_multiple - fees_r
+    # Contract 1.2: did price reach +1R before the stop? True / False (stop first) / None (neither within the horizon).
+    # Stored explicitly (mfe_r alone is rounded and cannot tell "before the stop" from "after").
+    reach_1r: Optional[bool] = None
+    # Executions by type, so net R can be recomputed with another slippage WITHOUT re-running replay:
+    # cost_r(slippage) = slippage * taker_notional_r; taker_notional_r = sum(fraction * price) / risk over taker fills.
+    taker_fills: int = 0
+    maker_fills: int = 0
+    taker_notional_r: float = 0.0
+    maker_notional_r: float = 0.0
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -108,6 +117,7 @@ def label_outcome(
     mfe = 0.0
     mae = 0.0
     ambiguous = False
+    reached_1r = False
     outcome = "neutral"
     exit_bar = len(window)
     exit_r_remaining: Optional[float] = None
@@ -143,6 +153,8 @@ def label_outcome(
             exit_bar = i + 1
             break
 
+        if r_of(fav_price) >= 1.0:  # reached +1R in a bar the stop did not take first
+            reached_1r = True
         prev_mfe = mfe
         mfe = max(mfe, r_of(fav_price))
         mae = min(mae, r_of(adv_price))
@@ -189,9 +201,9 @@ def label_outcome(
         fill(remaining, exit_r_remaining)
 
     r_multiple = realized
-    entry_cost = fees * entry
-    exit_cost = sum(fees * price_of(r) * frac for frac, r in exits)
-    fees_r = (entry_cost + exit_cost) / risk
+    taker_notional_r = (entry + sum(price_of(r) * frac for frac, r in exits)) / risk  # market entry + every exit
+    fees_r = fees * taker_notional_r
+    reach_1r = True if reached_1r else (False if outcome == "sl_hit" else None)
 
     return OutcomeLabel(
         outcome=outcome,
@@ -202,4 +214,9 @@ def label_outcome(
         horizon_hours=horizon_hours,
         ambiguous_bar=ambiguous,
         fees_r=round(float(fees_r), 6),
+        reach_1r=reach_1r,
+        taker_fills=1 + len(exits),
+        maker_fills=0,
+        taker_notional_r=round(float(taker_notional_r), 6),
+        maker_notional_r=0.0,
     )

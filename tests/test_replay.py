@@ -206,7 +206,8 @@ def test_finalize_numbers_rows_by_time_and_symbol(db, tmp_path):
     base = {"direction": "long", "entry_price": 1.0, "stop_loss": 0.9, "take_profit": 1.2, "risk_reward_ratio": 2.0, "confidence": 80.0,
             "technical_score": 70.0, "card_schema_version": "card_v1", "card_inputs": {}, "card_text": "x",
             "label": {"outcome": "neutral", "r_multiple": 0.0, "mfe_r": 0.1, "mae_r": -0.1, "bars_to_outcome": 16, "horizon_hours": 4,
-                      "ambiguous_bar": False, "fees_r": 0.1}}
+                      "ambiguous_bar": False, "fees_r": 0.1, "reach_1r": None, "taker_fills": 2, "maker_fills": 0,
+                      "taker_notional_r": 40.0, "maker_notional_r": 0.0}}
     shard_dir = tmp_path / "shards"
     for sym, ts in (("ZZZUSDT", "2026-01-01T08:00:00Z"), ("AAAUSDT", "2026-01-01T09:00:00Z"), ("AAAUSDT", "2026-01-01T08:00:00Z")):
         d = shard_dir / sym
@@ -217,5 +218,6 @@ def test_finalize_numbers_rows_by_time_and_symbol(db, tmp_path):
     with db() as s:
         rows = s.query(ReplayCandidate).order_by(ReplayCandidate.n).all()
         assert [(r.n, r.symbol, r.signal_ts.hour) for r in rows] == [(1, "AAAUSDT", 8), (2, "ZZZUSDT", 8), (3, "AAAUSDT", 9)]
+        assert rows[0].taker_fills == 2 and rows[0].taker_notional_r == 40.0
         assert s.get(ReplayRun, "r1").status == "done" and s.get(ReplayRun, "r1").candidates_count == 3
     assert runner.finalize("r1", tmp_path) == 3  # re-running replaces, no unique violation

@@ -126,3 +126,25 @@ def test_position_manager_uses_the_same_constants_with_unchanged_values():
     src = inspect.getsource(pm)
     for name in ("TP1_R", "TP1_FRACTION", "TP2_R", "TP2_FRACTION", "TRAIL_ATR_MULT", "TRAIL_ACTIVATION_R"):
         assert name in src
+
+
+def test_reach_1r_true_false_null_and_fill_accounting():
+    # +1R then break-even stop: reached before the stop -> true even though the outcome is sl_hit
+    after = {i: (101.0, 101.4, 100.6, 101.0) for i in range(2, 16)}
+    after.update({1: (100, 102.1, 100.2, 101), 5: (101, 101, 99.9, 100)})
+    r = label(None, df=bars(after))
+    assert r.outcome == "sl_hit" and r.reach_1r is True
+    # stopped without ever reaching +1R -> false
+    assert label({3: (100, 100.4, 97.5, 98)}).reach_1r is False
+    # stop and +1R inside one bar: the stop is taken first -> not reached
+    amb = label({2: (100, 102.5, 97.5, 101)})
+    assert amb.reach_1r is False and amb.ambiguous_bar is True
+    # neither stop nor +1R within the horizon -> null; neutral that reached +1R -> true
+    assert label({}).reach_1r is None
+    assert label({}, df=bars({15: (100, 102.2, 100.1, 100.4)})).reach_1r is True
+    # a full TP always reached +1R
+    tp = label({2: (100.5, 104.2, 100.3, 104)})
+    assert tp.reach_1r is True
+    # taker fills: entry + 3 exits; fees_r == taker_fee * taker_notional_r and the notional lets slippage be added later
+    assert (tp.taker_fills, tp.maker_fills, tp.maker_notional_r) == (4, 0, 0.0)
+    assert tp.fees_r == pytest.approx(0.0005 * tp.taker_notional_r, abs=1e-5)

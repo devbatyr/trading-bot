@@ -145,6 +145,11 @@ class SignalResolver:
                     horizon_hours=label.horizon_hours,
                     ambiguous_bar=label.ambiguous_bar,
                     fees_r=label.fees_r,
+                    reach_1r=label.reach_1r,
+                    taker_fills=label.taker_fills,
+                    maker_fills=label.maker_fills,
+                    taker_notional_r=label.taker_notional_r,
+                    maker_notional_r=label.maker_notional_r,
                 ))
                 signal = db.query(TradeSignal).filter(TradeSignal.id == result.signal_id).first()
                 if signal:

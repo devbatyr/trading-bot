@@ -213,7 +213,9 @@ def finalize(run_id: str, run_dir: Path, batch: int = 1000) -> int:
                     "outcome": label.get("outcome"), "r_multiple": label.get("r_multiple"), "mfe_r": label.get("mfe_r"),
                     "mae_r": label.get("mae_r"), "bars_to_outcome": label.get("bars_to_outcome"),
                     "horizon_hours": label.get("horizon_hours"), "ambiguous_bar": label.get("ambiguous_bar"),
-                    "fees_r": label.get("fees_r"), "created_at": datetime.utcnow(),
+                    "fees_r": label.get("fees_r"), "reach_1r": label.get("reach_1r"), "taker_fills": label.get("taker_fills"),
+                    "maker_fills": label.get("maker_fills"), "taker_notional_r": label.get("taker_notional_r"),
+                    "maker_notional_r": label.get("maker_notional_r"), "created_at": datetime.utcnow(),
                 })
             db.bulk_insert_mappings(ReplayCandidate, mappings)
         db.query(ReplayRun).filter(ReplayRun.run_id == run_id).update(

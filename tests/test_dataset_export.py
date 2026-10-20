@@ -27,7 +27,8 @@ def seed(db):
             s.add(ReplayCandidate(run_id="r1", n=n, symbol=sym, direction="long", signal_ts=ts, entry_price=1.0, stop_loss=0.9, take_profit=1.2,
                                   risk_reward_ratio=2.0, confidence=81.5, technical_score=70.0, card_schema_version="card_v1", card_inputs={},
                                   card_text=card, outcome=outcome, r_multiple=r, mfe_r=1.0, mae_r=-0.5, bars_to_outcome=5, horizon_hours=4,
-                                  ambiguous_bar=False, fees_r=0.1))
+                                  ambiguous_bar=False, fees_r=0.1, reach_1r={'tp_hit': True, 'sl_hit': False}.get(outcome), taker_fills=3,
+                                  maker_fills=0, taker_notional_r=60.0, maker_notional_r=0.0))
         s.add(ReplayCandidate(run_id="r1", n=4, symbol="XRPUSDT", direction="short", signal_ts=datetime(2026, 1, 3, 8), entry_price=1.0, stop_loss=1.1,
                               take_profit=0.8, risk_reward_ratio=2.0, confidence=80.0, technical_score=70.0, card_schema_version="card_v1",
                               card_inputs={}, card_text=card, outcome=None))  # not labelled yet -> not exported
@@ -38,7 +39,8 @@ def seed(db):
             s.add(sig)
             s.flush()
             s.add(SignalOutcome(signal_id=sid, outcome=outcome, r_multiple=1.5 if outcome == "tp_hit" else -1.0, mfe_r=1.2, mae_r=-0.3, bars_to_outcome=4,
-                                horizon_hours=4, window_hours=4, ambiguous_bar=False, fees_r=0.1))
+                                horizon_hours=4, window_hours=4, ambiguous_bar=False, fees_r=0.1, reach_1r=(outcome == 'tp_hit'),
+                                taker_fills=2, maker_fills=0, taker_notional_r=40.0, maker_notional_r=0.0))
         # live signal without a label and one without a card: both excluded
         s.add(TradeSignal(id=3, symbol="X", direction="long", status="pending", signal_ts=datetime(2026, 1, 1), card_text=card, leverage=1, outcome_recorded=False))
 
@@ -70,7 +72,8 @@ def test_neutral_has_null_tp_hit_and_labels_match(db):
     by_id = {r["id"]: r for r in rows()}
     assert by_id["replay:r1:3"]["labels"]["tp_hit"] is None and by_id["replay:r1:3"]["labels"]["outcome"] == "neutral"
     assert by_id["replay:r1:1"]["labels"]["tp_hit"] is True and by_id["replay:r1:2"]["labels"]["tp_hit"] is False
-    assert by_id["replay:r1:1"]["labels"] == {"tp_hit": True, "outcome": "tp_hit", "r_multiple": 1.5, "mfe_r": 1.0, "mae_r": -0.5, "bars_to_outcome": 5}
+    assert by_id["replay:r1:1"]["labels"] == {"reach_1r": True, "tp_hit": True, "outcome": "tp_hit", "r_multiple": 1.5, "fees_r": 0.1,
+                                              "net_r": 1.4, "mfe_r": 1.0, "mae_r": -0.5, "bars_to_outcome": 5}
 
 
 def test_decision_never_leaks_into_context(db):
@@ -126,4 +129,26 @@ def test_cli_manifest(db, tmp_path):
     assert manifest["rows"] == 5 and manifest["rows_by_source"] == {"replay": 3, "live": 2}
     assert manifest["rows_by_source_outcome"]["replay:neutral"] == 1
     assert manifest["sha256"] == hashlib.sha256(out.read_bytes()).hexdigest()
-    assert manifest["dataset_contract"] == "1.x" and manifest["replay_run_id"] == "r1" and manifest["schema_version"] == "card_v1" and len(manifest["trading_bot_commit"]) in (7, 40) or manifest["trading_bot_commit"] == "unknown"
+    assert manifest["dataset_contract"] == "1.2" and manifest["reach_1r"] == {"true": 2, "false": 2, "null": 1} and manifest["replay_run_id"] == "r1" and manifest["schema_version"] == "card_v1" and len(manifest["trading_bot_commit"]) in (7, 40) or manifest["trading_bot_commit"] == "unknown"
+
+
+def test_contract_1_2_fields(db):
+    seed(db)
+    by_id = {r["id"]: r for r in rows()}
+    row = by_id["replay:r1:2"]
+    assert row["group_id"] == "SOLUSDT:2026-01-01" and list(row["questions"]) == ["reach_1r"]
+    assert row["labels"]["net_r"] == pytest.approx(row["labels"]["r_multiple"] - row["labels"]["fees_r"])
+    assert by_id["replay:r1:3"]["labels"]["reach_1r"] is None   # neutral that never reached +1R
+    assert "does the price reach" not in row["context"].lower()
+
+
+def test_rows_labelled_before_migration_008_are_not_exported(db):
+    from shared.models import ReplayCandidate, ReplayRun
+
+    seed(db)
+    with db() as s:
+        s.add(ReplayRun(run_id="old", status="done", date_from=datetime(2026, 1, 1), date_to=datetime(2026, 1, 3)))
+        s.add(ReplayCandidate(run_id="old", n=1, symbol="OLDUSDT", direction="long", signal_ts=datetime(2026, 1, 1, 7), entry_price=1.0,
+                              stop_loss=0.9, take_profit=1.2, risk_reward_ratio=2.0, confidence=80.0, technical_score=70.0,
+                              card_schema_version="card_v1", card_inputs={}, card_text="x", outcome="sl_hit", r_multiple=-1.0, fees_r=0.1))
+    assert rows("replay", run_id="old") == []

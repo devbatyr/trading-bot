@@ -21,10 +21,10 @@ from shared.cards.card_v1 import SCHEMA_VERSION, news_for_card
 from shared.database import get_db
 from shared.models import ReplayCandidate, ReplayRun, SignalOutcome, TradeSignal
 
-TP_HIT_INSTRUCTIONS = "Дойдёт ли цена до take-profit раньше, чем до stop-loss, в течение горизонта сигнала?"
-# docs/training/dataset-contract.md: the JSONL row format is the same in contract 1.0 and 1.1 (1.1 only changed the inference API)
-DATASET_CONTRACT = "1.x"
-QUESTIONS = {"tp_hit": {"type": "noul", "instructions": TP_HIT_INSTRUCTIONS}}
+REACH_1R_INSTRUCTIONS = "Дойдёт ли цена до +1R (один размер стопа в сторону прибыли) раньше, чем до stop-loss, в течение горизонта сигнала?"
+# docs/training/dataset-contract.md section 1: contract 1.2 = reach_1r question, fees_r / net_r / reach_1r labels, group_id
+DATASET_CONTRACT = "1.2"
+QUESTIONS = {"reach_1r": {"type": "noul", "instructions": REACH_1R_INSTRUCTIONS}}
 
 
 def _iso(ts: datetime) -> str:
@@ -47,6 +47,8 @@ def build_row(
     context: str,
     outcome: str,
     r_multiple: float,
+    fees_r: float,
+    reach_1r: Optional[bool],
     mfe_r: float,
     mae_r: float,
     bars_to_outcome: int,
@@ -63,11 +65,15 @@ def build_row(
         "signal_ts": _iso(signal_ts),
         "horizon_hours": horizon_hours,
         "context": context,
+        "group_id": f"{symbol}:{signal_ts:%Y-%m-%d}",
         "questions": QUESTIONS,
         "labels": {
+            "reach_1r": reach_1r,
             "tp_hit": _tp_hit(outcome),
             "outcome": outcome,
             "r_multiple": r_multiple,
+            "fees_r": fees_r,
+            "net_r": round(r_multiple - fees_r, 6),
             "mfe_r": mfe_r,
             "mae_r": mae_r,
             "bars_to_outcome": bars_to_outcome,
@@ -88,7 +94,10 @@ def live_rows(db, date_from: Optional[date], date_to: Optional[date]) -> Iterato
     q = (
         db.query(TradeSignal, SignalOutcome)
         .join(SignalOutcome, SignalOutcome.signal_id == TradeSignal.id)
-        .filter(TradeSignal.card_text != None, TradeSignal.signal_ts != None, SignalOutcome.r_multiple != None)  # noqa: E711
+        .filter(  # rows labelled before migration 008 have no contract-1.2 label fields and are not exported
+            TradeSignal.card_text != None, TradeSignal.signal_ts != None, SignalOutcome.r_multiple != None,  # noqa: E711
+            SignalOutcome.taker_notional_r != None,  # noqa: E711
+        )
     )
     if lo:
         q = q.filter(TradeSignal.signal_ts >= lo)
@@ -105,7 +114,7 @@ def live_rows(db, date_from: Optional[date], date_to: Optional[date]) -> Iterato
         yield sig.signal_ts, f"live:{sig.id}", build_row(
             row_id=f"live:{sig.id}", source="live", schema_version=sig.card_schema_version or SCHEMA_VERSION,
             symbol=sig.symbol, direction=sig.direction, signal_ts=sig.signal_ts, horizon_hours=out.horizon_hours or out.window_hours,
-            context=sig.card_text, outcome=out.outcome, r_multiple=out.r_multiple, mfe_r=out.mfe_r, mae_r=out.mae_r,
+            context=sig.card_text, outcome=out.outcome, r_multiple=out.r_multiple, fees_r=out.fees_r, reach_1r=out.reach_1r, mfe_r=out.mfe_r, mae_r=out.mae_r,
             bars_to_outcome=out.bars_to_outcome, decision=decision, news_present=news is not None,
         )
 
@@ -117,7 +126,8 @@ def replay_rows(db, date_from: Optional[date], date_to: Optional[date], run_id: 
         if latest is None:
             return
         run_id = latest.run_id
-    q = db.query(ReplayCandidate).filter(ReplayCandidate.run_id == run_id, ReplayCandidate.outcome != None)  # noqa: E711
+    q = db.query(ReplayCandidate).filter(ReplayCandidate.run_id == run_id, ReplayCandidate.outcome != None,  # noqa: E711
+                                         ReplayCandidate.outcome != "unfilled", ReplayCandidate.taker_notional_r != None)  # noqa: E711
     if lo:
         q = q.filter(ReplayCandidate.signal_ts >= lo)
     if hi:
@@ -128,7 +138,7 @@ def replay_rows(db, date_from: Optional[date], date_to: Optional[date], run_id: 
         yield c.signal_ts, f"replay:{c.run_id}:{c.n}", build_row(
             row_id=f"replay:{c.run_id}:{c.n}", source="replay", schema_version=c.card_schema_version, symbol=c.symbol,
             direction=c.direction, signal_ts=c.signal_ts, horizon_hours=c.horizon_hours, context=c.card_text, outcome=c.outcome,
-            r_multiple=c.r_multiple, mfe_r=c.mfe_r, mae_r=c.mae_r, bars_to_outcome=c.bars_to_outcome, decision=decision,
+            r_multiple=c.r_multiple, fees_r=c.fees_r, reach_1r=c.reach_1r, mfe_r=c.mfe_r, mae_r=c.mae_r, bars_to_outcome=c.bars_to_outcome, decision=decision,
             news_present=False,
         )
 
@@ -165,6 +175,7 @@ def main(argv=None) -> int:
     sha = hashlib.sha256()
     by_source: Counter = Counter()
     by_outcome: Counter = Counter()
+    by_reach: Counter = Counter()
     first_ts = last_ts = None
     with open(args.out, "w", encoding="utf-8", newline="\n") as f:
         for line in iter_export(args.source, args.date_from, args.date_to, args.run_id):
@@ -174,6 +185,7 @@ def main(argv=None) -> int:
             n += 1
             by_source[row["source"]] += 1
             by_outcome[f"{row['source']}:{row['labels']['outcome']}"] += 1
+            by_reach[{True: "true", False: "false", None: "null"}[row["labels"]["reach_1r"]]] += 1
             first_ts, last_ts = first_ts or row["signal_ts"], row["signal_ts"]
     print(f"{n} rows -> {args.out}", file=sys.stderr)
     if args.manifest:
@@ -182,6 +194,7 @@ def main(argv=None) -> int:
             "rows": n,
             "rows_by_source": dict(by_source),
             "rows_by_source_outcome": dict(by_outcome),
+            "reach_1r": {k: by_reach.get(k, 0) for k in ("true", "false", "null")},
             "requested": {"from": str(args.date_from) if args.date_from else None, "to": str(args.date_to) if args.date_to else None,
                           "source": args.source},
             "signal_ts_first": first_ts,

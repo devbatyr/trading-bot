@@ -76,5 +76,10 @@ class ReplayCandidate(Base):
     horizon_hours: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     ambiguous_bar: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     fees_r: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    reach_1r: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    taker_fills: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    maker_fills: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    taker_notional_r: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    maker_notional_r: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)

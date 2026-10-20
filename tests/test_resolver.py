@@ -52,6 +52,7 @@ def test_every_status_is_labelled_including_executed(db, status):
         o = s.query(SignalOutcome).one()
         assert (o.outcome, o.r_multiple, o.horizon_hours, o.ambiguous_bar) == ("tp_hit", pytest.approx(1.5), 4, False)
         assert o.mfe_r == pytest.approx(2.0) and o.fees_r > 0 and o.bars_to_outcome == 3
+        assert o.reach_1r is True and o.taker_fills == 4 and o.maker_fills == 0 and o.taker_notional_r > 0
 
 
 def test_not_labelled_before_horizon_or_without_signal_ts_or_twice(db):
