@@ -47,6 +47,10 @@ class ScannerConfig:
     one_signal_per_symbol_per_day: bool = False  # UTC day of signal_ts
     min_atr_pct: Optional[float] = None  # base-timeframe ATR(14) as % of price at as_of
 
+    # --- replay-only control (E05): replace the scanner's direction by a deterministic coin per (symbol, signal_ts) ---
+    direction_override: Optional[str] = None  # None | "random"; the live services refuse a config that sets it
+    direction_seed: int = 0
+
     position_policy: PositionPolicy = field(default_factory=PositionPolicy)
 
     def __post_init__(self):
@@ -66,6 +70,8 @@ class ScannerConfig:
                 raise ValueError("higher_timeframes must be two of 15m/1h/4h/1d")
             if any(TIMEFRAME_MS[t] <= TIMEFRAME_MS[self.base_timeframe] for t in self.higher_timeframes):
                 raise ValueError("higher timeframes must be longer than the base timeframe")
+        if self.direction_override not in (None, "random"):
+            raise ValueError("direction_override must be null or 'random'")
         for name in ("sl_atr_mult", "min_sl_pct", "min_risk_reward", "min_atr_pct"):
             value = getattr(self, name)
             if value is not None and value <= 0:
@@ -135,4 +141,7 @@ class ScannerConfig:
 def load_scanner_config(path: Optional[str] = None) -> ScannerConfig:
     """Config from ``path`` or ``SCANNER_CONFIG_PATH``; defaults (E00) when neither is set."""
     path = path or os.environ.get("SCANNER_CONFIG_PATH")
-    return ScannerConfig.from_file(path) if path else ScannerConfig()
+    cfg = ScannerConfig.from_file(path) if path else ScannerConfig()
+    if cfg.direction_override is not None:
+        raise ValueError("direction_override is a replay-only control and must not be used by live services")
+    return cfg

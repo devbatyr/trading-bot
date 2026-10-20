@@ -304,3 +304,61 @@ def test_lookback_covers_the_slowest_window_and_short_higher_frames_do_not_crash
     long = pd.DataFrame({"close": [float(i) for i in range(1, 80)]})
     assert determine_higher_tf_trend(long, short) == "bullish"
     assert determine_higher_tf_trend(short, short) is None
+
+
+# ---- E05 control: random direction -------------------------------------------------------------------------------
+
+def control(seed=5):
+    from shared.scanner_config import ScannerConfig
+
+    return ScannerConfig(experiment_id="CTL", direction_override="random", direction_seed=seed)
+
+
+def test_random_direction_is_deterministic_balanced_and_independent_of_order():
+    from signal_generator.replay.engine import random_direction
+
+    keys = [(s, WED + timedelta(hours=h)) for s in ("AUSDT", "BUSDT", "CUSDT") for h in range(200)]
+    first = [random_direction(5, s, t) for s, t in keys]
+    again = [random_direction(5, s, t) for s, t in reversed(keys)][::-1]
+    assert first == again
+    assert 0.4 < first.count("long") / len(first) < 0.6
+    assert first != [random_direction(6, s, t) for s, t in keys]  # the seed matters
+
+
+def test_override_mirrors_the_levels_and_keeps_everything_else():
+    from signal_generator.replay.engine import replay_steps
+
+    sol, btc, base_rows = find(WED, None, hours=30)
+    flipped = None
+    for seed in range(1, 40):  # find a seed that flips the first candidate
+        rows, _ = replay_steps(sol, btc, WED, WED + timedelta(hours=30), settings(control(seed)), tick_size=0.01)
+        if rows and rows[0]["direction"] != base_rows[0]["direction"]:
+            flipped = rows
+            break
+    assert flipped, "no seed flipped the first candidate"
+    a, b = base_rows[0], flipped[0]
+    assert a["signal_ts"] == b["signal_ts"] and a["entry_price"] == b["entry_price"]
+    assert abs(a["entry_price"] - a["stop_loss"]) == pytest.approx(abs(b["entry_price"] - b["stop_loss"]), abs=1e-5)
+    assert abs(a["take_profit"] - a["entry_price"]) == pytest.approx(abs(b["take_profit"] - b["entry_price"]), abs=1e-5)
+    assert a["risk_reward_ratio"] == b["risk_reward_ratio"]
+    assert (b["stop_loss"] < b["entry_price"]) == (b["direction"] == "long")
+    assert b["card_inputs"]["direction"] == b["direction"] and b["card_inputs"]["stop_loss"] == b["stop_loss"]
+    # the same config twice gives identical rows
+    again, _ = replay_steps(sol, btc, WED, WED + timedelta(hours=30), settings(control(seed)), tick_size=0.01)
+    assert dump(again) == dump(flipped)
+
+
+def test_default_config_has_no_override_and_live_services_refuse_it(tmp_path, monkeypatch):
+    from shared.scanner_config import ScannerConfig, load_scanner_config
+    from signal_generator.scanner import MarketScanner
+
+    assert ScannerConfig().direction_override is None and ScannerConfig().direction_seed == 0
+    p = tmp_path / "ctl.json"
+    p.write_text(json.dumps({"id": "CTL", "direction_override": "random", "direction_seed": 5}))
+    monkeypatch.setenv("SCANNER_CONFIG_PATH", str(p))
+    with pytest.raises(ValueError):
+        load_scanner_config()
+    with pytest.raises(ValueError):
+        MarketScanner(async_exchange=MagicMock(), exchange=MagicMock(), scanner_config=control())
+    with pytest.raises(ValueError):
+        ScannerConfig(direction_override="inverse")

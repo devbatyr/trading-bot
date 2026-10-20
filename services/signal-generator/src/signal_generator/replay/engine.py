@@ -6,7 +6,8 @@ live scanner would have produced, replay produces. The card is rendered with the
 no sentiment: they are not archived) and the outcome is labelled with ``shared.labeling.label_outcome``.
 """
 
-from dataclasses import dataclass, field
+import hashlib
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Iterator, Optional
 
@@ -127,6 +128,26 @@ class ReplayState:
         return cls(parse(data.get("active_until")), parse(data.get("last_signal_ts")))
 
 
+def random_direction(seed: int, symbol: str, signal_ts: datetime) -> str:
+    """Deterministic coin per (seed, symbol, signal_ts): independent of worker/shard order."""
+    key = f"{seed}|{symbol}|{signal_ts.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}"
+    return "long" if hashlib.sha256(key.encode()).digest()[0] & 1 == 0 else "short"
+
+
+def apply_direction_override(result, cfg: ScannerConfig, symbol: str, as_of: datetime):
+    """E05 control: keep the signal point, entry, stop and target distances; the direction is a coin flip and the levels are
+    mirrored around the entry (same distances, same R:R). The card keeps the scanner's other fields (replay-only, never exported)."""
+    if cfg.direction_override != "random":
+        return result
+    direction = random_direction(cfg.direction_seed, symbol, as_of)
+    if direction == result.direction:
+        return result
+    entry = result.entry_price
+    sl, tp = round(2 * entry - result.stop_loss, 6), round(2 * entry - result.take_profit, 6)
+    card = replace(result.card_inputs, direction=direction, stop_loss=sl, take_profit=tp) if result.card_inputs else None
+    return replace(result, direction=direction, stop_loss=sl, take_profit=tp, card_inputs=card)
+
+
 def iter_steps(start: datetime, end: datetime, step: timedelta = timedelta(minutes=15)) -> Iterator[datetime]:
     """Step boundaries (base-timeframe boundaries) in [start, end]."""
     cur = start
@@ -191,6 +212,7 @@ def replay_steps(
         )
         if result is None:
             continue
+        result = apply_direction_override(result, cfg, symbol, as_of)
 
         card_text = render_card(result.card_inputs, None, None)
         label = label_outcome(

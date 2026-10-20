@@ -49,6 +49,8 @@ class SignalResolver:
         self.exchange = exchange or BinanceFuturesClient()
         self.config = get_config()
         self.scanner_config = scanner_config or load_scanner_config()  # SCANNER_CONFIG_PATH; unset = defaults (E00)
+        if self.scanner_config.direction_override is not None:
+            raise ValueError("direction_override is a replay-only control and must not be used by live services")
 
     @property
     def horizon_hours(self) -> int:

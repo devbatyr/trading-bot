@@ -163,7 +163,8 @@ def run_replay(
         if run is None:
             db.add(ReplayRun(
                 run_id=run_id, status="running", date_from=_utc(date_from).replace(tzinfo=None), date_to=_utc(date_to).replace(tzinfo=None),
-                params={"top_n": top_n, "workers": workers, **settings.to_dict(), "symbols": symbols},
+                params={"top_n": top_n, "workers": workers, **settings.to_dict(), "symbols": symbols,
+                        "control_run": settings.scanner.direction_override is not None},  # control runs are never exported
                 universe=universe, code_version=version, card_schema_version=SCHEMA_VERSION,
                 symbols_total=len(per_symbol), started_at=datetime.utcnow(),
             ))

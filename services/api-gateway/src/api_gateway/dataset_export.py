@@ -120,13 +120,23 @@ def live_rows(db, date_from: Optional[date], date_to: Optional[date]) -> Iterato
         )
 
 
+def _is_control(run) -> bool:
+    params = run.params or {}
+    return bool(params.get("control_run") or (params.get("scanner") or {}).get("direction_override"))
+
+
 def replay_rows(db, date_from: Optional[date], date_to: Optional[date], run_id: Optional[str]) -> Iterator[tuple[datetime, str, dict]]:
     lo, hi = _window(date_from, date_to)
-    if run_id is None:  # newest finished run
-        latest = db.query(ReplayRun).filter(ReplayRun.status == "done").order_by(ReplayRun.started_at.desc()).first()
+    if run_id is None:  # newest finished run that is not a control run
+        runs = db.query(ReplayRun).filter(ReplayRun.status == "done").order_by(ReplayRun.started_at.desc()).all()
+        latest = next((r for r in runs if not _is_control(r)), None)
         if latest is None:
             return
         run_id = latest.run_id
+    else:
+        run = db.get(ReplayRun, run_id)
+        if run is not None and _is_control(run):
+            raise ValueError(f"replay run {run_id} is a control run (direction_override) and cannot be exported")
     q = db.query(ReplayCandidate).filter(ReplayCandidate.run_id == run_id, ReplayCandidate.outcome != None,  # noqa: E711
                                          ReplayCandidate.outcome != "unfilled", ReplayCandidate.taker_notional_r != None)  # noqa: E711
     if lo:
@@ -221,7 +231,8 @@ def _git_commit() -> str:
 
 def _latest_run_id() -> Optional[str]:
     with get_db() as db:
-        run = db.query(ReplayRun).filter(ReplayRun.status == "done").order_by(ReplayRun.started_at.desc()).first()
+        runs = db.query(ReplayRun).filter(ReplayRun.status == "done").order_by(ReplayRun.started_at.desc()).all()
+        run = next((r for r in runs if not _is_control(r)), None)
         return run.run_id if run else None
 
 

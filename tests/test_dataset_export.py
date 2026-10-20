@@ -152,3 +152,19 @@ def test_rows_labelled_before_migration_008_are_not_exported(db):
                               stop_loss=0.9, take_profit=1.2, risk_reward_ratio=2.0, confidence=80.0, technical_score=70.0,
                               card_schema_version="card_v1", card_inputs={}, card_text="x", outcome="sl_hit", r_multiple=-1.0, fees_r=0.1))
     assert rows("replay", run_id="old") == []
+
+
+def test_control_runs_with_direction_override_are_never_exported(db):
+    from shared.models import ReplayCandidate, ReplayRun
+
+    seed(db)
+    with db() as s:
+        s.add(ReplayRun(run_id="ctl", status="done", date_from=datetime(2026, 1, 1), date_to=datetime(2026, 1, 3),
+                        params={"control_run": True, "scanner": {"direction_override": "random"}}))
+        s.add(ReplayCandidate(run_id="ctl", n=1, symbol="CTLUSDT", direction="short", signal_ts=datetime(2026, 1, 1, 7), entry_price=1.0,
+                              stop_loss=1.1, take_profit=0.8, risk_reward_ratio=2.0, confidence=80.0, technical_score=70.0,
+                              card_schema_version="card_v1", card_inputs={}, card_text="x", outcome="sl_hit", r_multiple=-1.0, fees_r=0.1,
+                              taker_notional_r=100.0))
+    with pytest.raises(ValueError):
+        rows("replay", run_id="ctl")
+    assert all(r["id"].startswith("replay:r1:") for r in rows("replay"))  # "newest run" skips the control run
