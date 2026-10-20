@@ -28,7 +28,7 @@ def ctx_for(btc, btc1h, **kw):
     from signal_generator.analysis import AnalysisContext
 
     base = dict(symbol="SOLUSDT", as_of=AS_OF, funding_rate=0.0001, open_interest=1100.0, open_interest_4h_ago=1000.0,
-                liquidations=None, df_btc_15m=pd.DataFrame(btc), df_btc_1h=pd.DataFrame(btc1h), tick_size=0.01,
+                liquidations=None, df_btc_base=pd.DataFrame(btc), df_btc_htf=pd.DataFrame(btc1h), tick_size=0.01,
                 dry_run=True, min_confidence=0.0, min_confluence=0)
     base.update(kw)
     return AnalysisContext(**base)
@@ -113,7 +113,7 @@ def test_live_path_equals_analyze_frame():
 
     scanner = MarketScanner(async_exchange=ex, exchange=MagicMock())
     scanner.service_config = scanner.service_config.model_copy(update={"min_confidence": 0.0, "min_confluence": 0})
-    live = asyncio.run(scanner.analyze_symbol("SOLUSDT", as_of=AS_OF, df_btc_15m=pd.DataFrame(btc), df_btc_1h=pd.DataFrame(btc1h)))
+    live = asyncio.run(scanner.analyze_symbol("SOLUSDT", as_of=AS_OF, df_btc_base=pd.DataFrame(btc), df_btc_htf=pd.DataFrame(btc1h)))
 
     direct = analyze_frame(pd.DataFrame(k15), pd.DataFrame(k1h), pd.DataFrame(k4h), ctx_for(btc, btc1h))
     assert live is not None and live == direct

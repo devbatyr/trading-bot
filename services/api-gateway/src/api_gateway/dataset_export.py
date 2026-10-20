@@ -97,6 +97,7 @@ def live_rows(db, date_from: Optional[date], date_to: Optional[date]) -> Iterato
         .filter(  # rows labelled before migration 008 have no contract-1.2 label fields and are not exported
             TradeSignal.card_text != None, TradeSignal.signal_ts != None, SignalOutcome.r_multiple != None,  # noqa: E711
             SignalOutcome.taker_notional_r != None,  # noqa: E711
+            SignalOutcome.outcome != "unfilled",
         )
     )
     if lo:

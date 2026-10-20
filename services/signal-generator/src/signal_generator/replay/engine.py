@@ -13,17 +13,21 @@ from typing import Iterator, Optional
 import numpy as np
 import pandas as pd
 
-from shared.cards.card_v1 import SCHEMA_VERSION, CardInputs, render_card
+from shared.cards.card_v1 import SCHEMA_VERSION, render_card
 from shared.labeling import label_outcome
+from shared.scanner_config import TIMEFRAME_MS, ScannerConfig
 from shared.session_mode import get_auto_mode
 
-from signal_generator.analysis import (
-    WINDOW_1H, WINDOW_4H, WINDOW_15M, WINDOW_BTC_15M, WINDOW_BTC_1H, AnalysisContext, analyze_frame,
-)
+from signal_generator.analysis import AnalysisContext, analyze_frame, blocked_by_daily_limit
 
-M15_MS = 900_000
-H1_MS = 3_600_000
-H4_MS = 14_400_000
+M15_MS = TIMEFRAME_MS["15m"]
+H1_MS = TIMEFRAME_MS["1h"]
+H4_MS = TIMEFRAME_MS["4h"]
+KLINE_COLUMNS = ["open_time", "open", "high", "low", "close", "volume", "quote_volume"]
+
+
+def _empty_klines() -> pd.DataFrame:
+    return pd.DataFrame({c: pd.Series(dtype="int64" if c == "open_time" else "float64") for c in KLINE_COLUMNS})
 
 
 @dataclass
@@ -31,25 +35,24 @@ class SeriesData:
     """Candles of one symbol, ascending, with the lookups the engine needs."""
 
     symbol: str
-    k15: pd.DataFrame
-    k1h: pd.DataFrame
-    k4h: pd.DataFrame
+    k15: pd.DataFrame = field(default_factory=_empty_klines)
+    k1h: pd.DataFrame = field(default_factory=_empty_klines)
+    k4h: pd.DataFrame = field(default_factory=_empty_klines)
     funding: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=["calc_time", "rate"]))
     oi: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=["ts", "open_interest"]))
+    k1d: pd.DataFrame = field(default_factory=_empty_klines)
 
     def __post_init__(self):
-        self._close15 = (self.k15["open_time"].to_numpy() + M15_MS) if len(self.k15) else np.array([], dtype="int64")
-        self._close1h = (self.k1h["open_time"].to_numpy() + H1_MS) if len(self.k1h) else np.array([], dtype="int64")
-        self._close4h = (self.k4h["open_time"].to_numpy() + H4_MS) if len(self.k4h) else np.array([], dtype="int64")
-        self._open15 = self.k15["open_time"].to_numpy() if len(self.k15) else np.array([], dtype="int64")
+        self.frames = {"15m": self.k15, "1h": self.k1h, "4h": self.k4h, "1d": self.k1d}
+        self._open = {tf: (df["open_time"].to_numpy() if len(df) else np.array([], dtype="int64")) for tf, df in self.frames.items()}
+        self._close = {tf: o + TIMEFRAME_MS[tf] for tf, o in self._open.items()}
 
     def window(self, interval: str, as_of_ms: int, length: int) -> Optional[pd.DataFrame]:
         """Last ``length`` candles that closed by as_of (a candle closing exactly at as_of is closed)."""
-        df, edges = {"15m": (self.k15, self._close15), "1h": (self.k1h, self._close1h), "4h": (self.k4h, self._close4h)}[interval]
-        n = int(np.searchsorted(edges, as_of_ms, side="right"))
+        n = int(np.searchsorted(self._close[interval], as_of_ms, side="right"))
         if n == 0:
             return None
-        return df.iloc[max(0, n - length):n]
+        return self.frames[interval].iloc[max(0, n - length):n]
 
     def funding_at(self, as_of_ms: int) -> Optional[float]:
         if self.funding.empty:
@@ -67,29 +70,69 @@ class SeriesData:
             return None
         return float(self.oi["open_interest"].iloc[i])
 
-    def bars_after(self, as_of_ms: int, hours: int) -> pd.DataFrame:
-        """15m candles opening in [as_of, as_of + horizon)."""
-        lo = int(np.searchsorted(self._open15, as_of_ms, side="left"))
-        hi = int(np.searchsorted(self._open15, as_of_ms + hours * 3_600_000, side="left"))
-        return self.k15.iloc[lo:hi]
+    def bars_after(self, as_of_ms: int, hours: int, interval: str = "15m") -> pd.DataFrame:
+        """Candles of ``interval`` opening in [as_of, as_of + horizon)."""
+        opens = self._open[interval]
+        lo = int(np.searchsorted(opens, as_of_ms, side="left"))
+        hi = int(np.searchsorted(opens, as_of_ms + hours * 3_600_000, side="left"))
+        return self.frames[interval].iloc[lo:hi]
 
 
 @dataclass
 class ReplaySettings:
-    horizon_hours: int = 4
+    horizon_hours: int = 4  # used when the scanner config does not set its own horizon
     session_gate: bool = True  # skip steps in which the live scanner would be in QUIET mode (by schedule at as_of)
     min_confidence: float = 77.8
     min_confluence: int = 4
-    fee_rate: float = 0.0005
     trading_timezone: str = "Asia/Almaty"
+    scanner: ScannerConfig = field(default_factory=ScannerConfig)
+
+    def __post_init__(self):
+        if isinstance(self.scanner, dict):
+            self.scanner = ScannerConfig.from_dict(self.scanner)
+
+    @property
+    def horizon(self) -> int:
+        return self.scanner.horizon(self.horizon_hours)
+
+    def to_dict(self) -> dict:
+        return {
+            "horizon_hours": self.horizon_hours, "session_gate": self.session_gate, "min_confidence": self.min_confidence,
+            "min_confluence": self.min_confluence, "trading_timezone": self.trading_timezone, "scanner": self.scanner.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "ReplaySettings":
+        return cls(**data)
 
 
-def iter_steps(start: datetime, end: datetime) -> Iterator[datetime]:
-    """15m boundaries in [start, end]."""
+@dataclass
+class ReplayState:
+    """Per-symbol state carried from one chunk (month) to the next."""
+
+    active_until: Optional[datetime] = None  # no new signal before this: the previous one is still open
+    last_signal_ts: Optional[datetime] = None  # for the one-signal-per-day rule
+
+    def to_dict(self) -> dict:
+        return {
+            "active_until": self.active_until.isoformat() if self.active_until else None,
+            "last_signal_ts": self.last_signal_ts.isoformat() if self.last_signal_ts else None,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "ReplayState":
+        def parse(v):
+            return datetime.fromisoformat(v) if v else None
+
+        return cls(parse(data.get("active_until")), parse(data.get("last_signal_ts")))
+
+
+def iter_steps(start: datetime, end: datetime, step: timedelta = timedelta(minutes=15)) -> Iterator[datetime]:
+    """Step boundaries (base-timeframe boundaries) in [start, end]."""
     cur = start
     while cur <= end:
         yield cur
-        cur += timedelta(minutes=15)
+        cur += step
 
 
 def replay_steps(
@@ -99,24 +142,32 @@ def replay_steps(
     end: datetime,
     settings: ReplaySettings,
     tick_size: Optional[float] = None,
-    active_until: Optional[datetime] = None,
-) -> tuple[list[dict], Optional[datetime]]:
-    """Candidates for steps in [start, end] and the dedupe state (``active_until``) to carry on to the next chunk.
+    state: Optional[ReplayState] = None,
+) -> tuple[list[dict], ReplayState]:
+    """Candidates for steps in [start, end] and the state to carry on to the next chunk.
 
     Dedupe mirrors the live rule "no new signal while one is still active on the symbol": a candidate stays
-    active until its outcome (stop/target exit, or the end of the horizon).
+    active until its outcome (stop/target exit, or the end of the horizon). The optional one-signal-per-day rule
+    (``ScannerConfig.one_signal_per_symbol_per_day``) is the same function the live scanner uses.
     """
+    cfg = settings.scanner
+    state = ReplayState(state.active_until, state.last_signal_ts) if state else ReplayState()
     out: list[dict] = []
     symbol = series.symbol
-    for as_of in iter_steps(start, end):
-        if active_until is not None and as_of < active_until:
+    base_tf = cfg.base_timeframe
+    htf1, htf2 = cfg.higher
+    horizon = settings.horizon
+    for as_of in iter_steps(start, end, timedelta(milliseconds=cfg.base_ms)):
+        if state.active_until is not None and as_of < state.active_until:
             continue
         if settings.session_gate and get_auto_mode(as_of) != "active":
             continue
+        if blocked_by_daily_limit(cfg, state.last_signal_ts, as_of):
+            continue
         as_of_ms = int(as_of.timestamp() * 1000)
 
-        w15 = series.window("15m", as_of_ms, WINDOW_15M)
-        if w15 is None or len(w15) < 50 or int(w15["open_time"].iloc[-1]) != as_of_ms - M15_MS:
+        w_base = series.window(base_tf, as_of_ms, cfg.base_window_bars)
+        if w_base is None or len(w_base) < 50 or int(w_base["open_time"].iloc[-1]) != as_of_ms - cfg.base_ms:
             continue  # no freshly closed candle for this step (gap in the data)
 
         ctx = AnalysisContext(
@@ -126,8 +177,8 @@ def replay_steps(
             open_interest=series.oi_at(as_of_ms),
             open_interest_4h_ago=series.oi_at(as_of_ms - 4 * 3_600_000),
             liquidations=None,
-            df_btc_15m=btc.window("15m", as_of_ms, WINDOW_BTC_15M),
-            df_btc_1h=btc.window("1h", as_of_ms, WINDOW_BTC_1H),
+            df_btc_base=btc.window(base_tf, as_of_ms, cfg.base_window_bars),
+            df_btc_htf=btc.window(htf1, as_of_ms, cfg.btc_htf_window_bars),
             tick_size=tick_size,
             dry_run=True,
             min_confidence=settings.min_confidence,
@@ -135,7 +186,8 @@ def replay_steps(
             trading_timezone=settings.trading_timezone,
         )
         result = analyze_frame(
-            w15, series.window("1h", as_of_ms, WINDOW_1H), series.window("4h", as_of_ms, WINDOW_4H), ctx
+            w_base, series.window(htf1, as_of_ms, cfg.htf1_window_bars), series.window(htf2, as_of_ms, cfg.htf2_window_bars),
+            ctx, cfg,
         )
         if result is None:
             continue
@@ -147,13 +199,16 @@ def replay_steps(
             sl=result.stop_loss,
             tp=result.take_profit,
             atr=float(result.indicators.get("atr") or 0.0),
-            bars_after=series.bars_after(as_of_ms, settings.horizon_hours),
-            horizon_hours=settings.horizon_hours,
-            fees=settings.fee_rate,
+            bars_after=series.bars_after(as_of_ms, horizon, cfg.label_tf),
+            horizon_hours=horizon,
+            fees=cfg.position_policy.taker_fee,
             signal_ts=as_of,
+            policy=cfg.position_policy,
+            bar_ms=cfg.label_bar_ms,
         )
-        bars = label.bars_to_outcome if label else settings.horizon_hours * 4
-        active_until = as_of + timedelta(minutes=15 * bars)
+        bars = label.bars_to_outcome if label else horizon * 3_600_000 // cfg.label_bar_ms
+        state.active_until = as_of + timedelta(milliseconds=bars * cfg.label_bar_ms)
+        state.last_signal_ts = as_of
         out.append({
             "symbol": symbol,
             "direction": result.direction,
@@ -169,4 +224,4 @@ def replay_steps(
             "card_text": card_text,
             "label": label.to_dict() if label else None,
         })
-    return out, active_until
+    return out, state

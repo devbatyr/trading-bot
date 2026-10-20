@@ -21,18 +21,16 @@ from shared.models import (
     MarketDataCache,
 )
 from shared.mq import RabbitMQClient, ROUTING_KEY_SIGNAL_RAW
+from shared.scanner_config import ScannerConfig, load_scanner_config
 from shared.timeutil import to_naive_utc
 
 from signal_generator.analysis import (  # noqa: F401  (AnalysisResult is re-exported)
-    WINDOW_1H,
-    WINDOW_4H,
-    WINDOW_15M,
-    WINDOW_BTC_15M,
-    WINDOW_BTC_1H,
     AnalysisContext,
     AnalysisResult,
     analyze_frame,
+    blocked_by_daily_limit,
     closed_only,
+    floor_to,
     floor_to_15m,
     to_utc_ms,
 )
@@ -48,11 +46,13 @@ class MarketScanner:
         self,
         async_exchange: Optional[AsyncBinanceFuturesClient] = None,
         exchange: Optional[BinanceFuturesClient] = None,
+        scanner_config: Optional[ScannerConfig] = None,
     ):
         self.async_exchange = async_exchange or AsyncBinanceFuturesClient()
         self.exchange = exchange or BinanceFuturesClient()
         self.config = get_config()
         self.service_config = service_config
+        self.scanner_config = scanner_config or load_scanner_config()  # SCANNER_CONFIG_PATH; unset = defaults (E00)
         self._tick_sizes: Optional[dict[str, float]] = None
         self._tick_sizes_at: Optional[datetime] = None
 
@@ -116,16 +116,18 @@ class MarketScanner:
     async def _fetch_btc_context(
         self, as_of: datetime
     ) -> tuple[Optional[pd.DataFrame], Optional[pd.DataFrame]]:
-        """BTC 15m (~30 days, for correlation) and 1h (trend) candles, fetched once per scan."""
+        """BTC base-timeframe (~30 days, for correlation) and first-higher-timeframe (trend) candles, once per scan."""
+        cfg = self.scanner_config
+        base_tf, htf1 = cfg.base_timeframe, cfg.higher[0]
         try:
-            btc_15m, btc_1h = await asyncio.gather(
-                self.async_exchange.get_klines_paged("BTCUSDT", "15m", WINDOW_BTC_15M + 1),  # +1: the forming candle
-                self.async_exchange.get_klines("BTCUSDT", "1h", limit=WINDOW_BTC_1H + 1),
+            btc_base, btc_htf = await asyncio.gather(
+                self.async_exchange.get_klines_paged("BTCUSDT", base_tf, cfg.base_window_bars + 1),  # +1: the forming candle
+                self.async_exchange.get_klines("BTCUSDT", htf1, limit=cfg.btc_htf_window_bars + 1),
                 return_exceptions=True,
             )
-            df_15m = pd.DataFrame(btc_15m) if not isinstance(btc_15m, Exception) and btc_15m else None
-            df_1h = pd.DataFrame(btc_1h) if not isinstance(btc_1h, Exception) and btc_1h else None
-            return closed_only(df_15m, "15m", as_of), closed_only(df_1h, "1h", as_of)
+            df_base = pd.DataFrame(btc_base) if not isinstance(btc_base, Exception) and btc_base else None
+            df_htf = pd.DataFrame(btc_htf) if not isinstance(btc_htf, Exception) and btc_htf else None
+            return closed_only(df_base, base_tf, as_of), closed_only(df_htf, htf1, as_of)
         except Exception as e:
             logger.warning("Failed to fetch BTC context", error=str(e))
             return None, None
@@ -153,18 +155,21 @@ class MarketScanner:
         self,
         symbol: str,
         as_of: Optional[datetime] = None,
-        df_btc_15m: Optional[pd.DataFrame] = None,
-        df_btc_1h: Optional[pd.DataFrame] = None,
+        df_btc_base: Optional[pd.DataFrame] = None,
+        df_btc_htf: Optional[pd.DataFrame] = None,
     ) -> Optional[AnalysisResult]:
         """Live path: load candles and market data, build the context, call the pure ``analyze_frame``."""
+        cfg = self.scanner_config
         try:
-            as_of = as_of or floor_to_15m(datetime.now(timezone.utc))
+            as_of = as_of or floor_to(datetime.now(timezone.utc), cfg.base_timeframe)
             as_of_ms = to_utc_ms(as_of)
+            if cfg.one_signal_per_symbol_per_day and blocked_by_daily_limit(cfg, self._last_signal_ts(symbol), as_of):
+                return None
 
             k_15m, k_1h, k_4h, funding_data, oi_data, oi_hist, liq = await asyncio.gather(
-                self.async_exchange.get_klines_paged(symbol, self.service_config.primary_timeframe, WINDOW_15M + 1),
-                self.async_exchange.get_klines(symbol, "1h", limit=WINDOW_1H + 1),
-                self.async_exchange.get_klines(symbol, "4h", limit=WINDOW_4H + 1),
+                self.async_exchange.get_klines_paged(symbol, cfg.base_timeframe, cfg.base_window_bars + 1),
+                self.async_exchange.get_klines(symbol, cfg.higher[0], limit=cfg.htf1_window_bars + 1),
+                self.async_exchange.get_klines(symbol, cfg.higher[1], limit=cfg.htf2_window_bars + 1),
                 self.async_exchange.get_funding_rate(symbol),
                 self.async_exchange.get_open_interest(symbol),
                 self.async_exchange.get_open_interest_hist(symbol, "15m", 20),
@@ -193,19 +198,27 @@ class MarketScanner:
                 open_interest=oi_now if oi_now else None,
                 open_interest_4h_ago=oi_4h_ago,
                 liquidations=None if isinstance(liq, Exception) else liq,
-                df_btc_15m=df_btc_15m,
-                df_btc_1h=df_btc_1h,
+                df_btc_base=df_btc_base,
+                df_btc_htf=df_btc_htf,
                 tick_size=await self._get_tick_size(symbol),
                 dry_run=self.config.dry_run,
                 min_confidence=self.service_config.min_confidence,
                 min_confluence=self.service_config.min_confluence,
                 trading_timezone=self.config.trading_timezone,
             )
-            return analyze_frame(pd.DataFrame(k_15m), frame(k_1h), frame(k_4h), ctx)
+            return analyze_frame(pd.DataFrame(k_15m), frame(k_1h), frame(k_4h), ctx, cfg)
 
         except Exception as e:
             logger.error("Failed to analyze symbol", symbol=symbol, error=str(e))
             return None
+
+    def _last_signal_ts(self, symbol: str) -> Optional[datetime]:
+        """signal_ts of the symbol's latest signal (for the one-signal-per-day rule); None when there is none."""
+        with get_db() as db:
+            row = db.query(TradeSignal.signal_ts).filter(
+                TradeSignal.symbol == symbol, TradeSignal.signal_ts.isnot(None)
+            ).order_by(TradeSignal.signal_ts.desc()).first()
+        return row[0].replace(tzinfo=timezone.utc) if row and row[0] else None
 
     async def _get_liquidation_summary_async(self, symbol: str, as_of_ms: int) -> Optional[dict]:
         """Liquidations over the hour before as_of; None when there is no data source (DRY_RUN / endpoint error)."""
@@ -231,6 +244,10 @@ class MarketScanner:
         """Scan market asynchronously and publish signals to RabbitMQ."""
         start_time = datetime.now(timezone.utc)
         as_of = floor_to_15m(start_time)  # all symbols of a scan are analysed as of the same closed candle
+        base_tf = self.scanner_config.base_timeframe
+        if floor_to(start_time, base_tf) != as_of:  # a 1h base is analysed only by the first scan of each hour
+            logger.debug("Scan skipped: not a base-timeframe boundary", base_timeframe=base_tf)
+            return 0
         scan_id = uuid.uuid4().hex
         logger.info("Starting market scan (Phase 1 Engine)", quiet=quiet, scan_id=scan_id)
 
@@ -239,11 +256,11 @@ class MarketScanner:
         snapshots_saved = 0
 
         # Fetch BTC context once for the entire scan batch
-        df_btc_15m, df_btc_1h = await self._fetch_btc_context(as_of)
+        df_btc_base, df_btc_htf = await self._fetch_btc_context(as_of)
 
         # Run analysis concurrently across all symbols
         tasks = [
-            self.analyze_symbol(symbol, as_of=as_of, df_btc_15m=df_btc_15m, df_btc_1h=df_btc_1h)
+            self.analyze_symbol(symbol, as_of=as_of, df_btc_base=df_btc_base, df_btc_htf=df_btc_htf)
             for symbol in symbols
         ]
         results = await asyncio.gather(*tasks, return_exceptions=True)

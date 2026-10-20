@@ -18,6 +18,7 @@ import pandas as pd
 import pandas_ta as ta
 
 from shared.cards.card_v1 import CONFLUENCE_TOTAL, CardInputs
+from shared.scanner_config import BARS_PER_DAY, TIMEFRAME_MS, ScannerConfig
 from shared.session_mode import get_auto_mode
 
 from signal_generator.config import service_config
@@ -30,18 +31,19 @@ from signal_generator.indicators.structure import MarketStructureAnalyzer, Order
 from signal_generator.indicators.volatility import VolatilityAnalyzer, VolatilityMetrics
 from signal_generator.scoring import WeightedScoringEngine
 
-INTERVAL_MS = {"15m": 900_000, "1h": 3_600_000, "4h": 14_400_000}
-BARS_PER_DAY_15M = 96
-INDICATOR_WINDOW = 200  # bars used for indicators/regime/structure (same as the original live scanner)
-PERCENTILE_WINDOW_DAYS = 30  # ATR percentile and BTC correlation look back this far when data allows
-PERCENTILE_WINDOW_BARS = PERCENTILE_WINDOW_DAYS * BARS_PER_DAY_15M  # 2880 x 15m bars
-# Candle windows analyze_frame looks at (closed candles only). It trims to them itself, so the result does not
-# depend on how many extra candles the caller happens to pass (live fetches one more for the forming candle).
+INTERVAL_MS = TIMEFRAME_MS
+BARS_PER_DAY_15M = BARS_PER_DAY["15m"]
+# Candle windows of the DEFAULT config (15m base). analyze_frame trims every frame to the windows of the config it is given,
+# so the result does not depend on how many extra candles the caller passes (live fetches one more for the forming candle).
+_DEFAULT = ScannerConfig()
+INDICATOR_WINDOW = _DEFAULT.indicator_window_bars
+PERCENTILE_WINDOW_DAYS = _DEFAULT.percentile_window_days
+PERCENTILE_WINDOW_BARS = _DEFAULT.base_window_bars
 WINDOW_15M = PERCENTILE_WINDOW_BARS
-WINDOW_1H = 60
-WINDOW_4H = 50
+WINDOW_1H = _DEFAULT.htf1_window_bars
+WINDOW_4H = _DEFAULT.htf2_window_bars
 WINDOW_BTC_15M = PERCENTILE_WINDOW_BARS
-WINDOW_BTC_1H = 100
+WINDOW_BTC_1H = _DEFAULT.btc_htf_window_bars
 
 
 @dataclass
@@ -49,13 +51,13 @@ class AnalysisContext:
     """Everything analyze_frame needs besides the symbol's own candles."""
 
     symbol: str
-    as_of: datetime  # aware UTC; boundary of the last closed 15m candle (= signal_ts)
+    as_of: datetime  # aware UTC; boundary of the last closed base-timeframe candle (= signal_ts)
     funding_rate: Optional[float] = None  # last settled funding rate at as_of
     open_interest: Optional[float] = None
     open_interest_4h_ago: Optional[float] = None
     liquidations: Optional[dict] = None  # {"long_liquidation": usd, "short_liquidation": usd} over the last 1h, or None
-    df_btc_15m: Optional[pd.DataFrame] = None
-    df_btc_1h: Optional[pd.DataFrame] = None
+    df_btc_base: Optional[pd.DataFrame] = None  # BTC candles of the base timeframe (correlation, base trend)
+    df_btc_htf: Optional[pd.DataFrame] = None  # BTC candles of the first higher timeframe (macro trend)
     tick_size: Optional[float] = None
     dry_run: bool = True  # enables the wick-based liquidation estimate when no liquidation data exists
     min_confidence: float = field(default_factory=lambda: service_config.min_confidence)
@@ -110,6 +112,19 @@ def to_utc_ms(dt: datetime) -> int:
 def floor_to_15m(dt: datetime) -> datetime:
     dt = dt.astimezone(timezone.utc)
     return dt.replace(minute=dt.minute - dt.minute % 15, second=0, microsecond=0)
+
+
+def floor_to(dt: datetime, interval: str) -> datetime:
+    """Start of the ``interval`` candle containing dt (UTC)."""
+    ms = TIMEFRAME_MS[interval]
+    return datetime.fromtimestamp(to_utc_ms(dt) // ms * ms / 1000, tz=timezone.utc)
+
+
+def blocked_by_daily_limit(config: ScannerConfig, last_signal_ts: Optional[datetime], as_of: datetime) -> bool:
+    """One-signal-per-symbol-per-UTC-day rule. Shared by replay and the live scanner; uses only past information."""
+    if not config.one_signal_per_symbol_per_day or last_signal_ts is None:
+        return False
+    return last_signal_ts.astimezone(timezone.utc).date() == as_of.astimezone(timezone.utc).date()
 
 
 def closed_only(df: Optional[pd.DataFrame], interval: str, as_of: datetime) -> Optional[pd.DataFrame]:
@@ -198,10 +213,23 @@ def calculate_adaptive_risk_levels(
     direction: str,
     vol_metrics: VolatilityMetrics,
     order_block: Optional[OrderBlock] = None,
+    config: Optional[ScannerConfig] = None,
+    alt_atr: Optional[float] = None,
 ) -> tuple[float, float, float, float]:
-    """Entry, stop loss, take profit and R:R from ATR and order blocks."""
+    """Entry, stop loss, take profit and R:R from ATR and order blocks.
+
+    ``config`` (defaults = E00): stop multiplier override, a floor on the stop distance in % of price, whether the stop
+    may snap to an order block, and the target risk/reward. ``alt_atr`` is the ATR of the 1h frame, used when
+    ``sl_atr_timeframe == "1h"``.
+    """
+    config = config or ScannerConfig()
     entry = float(df["close"].iloc[-1])
-    sl_distance = vol_metrics.atr * vol_metrics.sl_multiplier
+    atr = alt_atr if (config.sl_atr_timeframe == "1h" and alt_atr) else vol_metrics.atr
+    sl_distance = atr * (config.sl_atr_mult if config.sl_atr_mult is not None else vol_metrics.sl_multiplier)
+    if config.min_sl_pct is not None:
+        sl_distance = max(sl_distance, entry * config.min_sl_pct / 100.0)
+    min_rr = config.min_risk_reward if config.min_risk_reward is not None else vol_metrics.min_risk_reward
+    order_block = order_block if config.use_order_block_sl else None
 
     if direction == "long":
         stop_loss = entry - sl_distance
@@ -209,18 +237,18 @@ def calculate_adaptive_risk_levels(
             ob_sl = order_block.low * 0.998
             if abs(entry - ob_sl) <= sl_distance * 1.5:
                 stop_loss = ob_sl
-        take_profit = entry + ((entry - stop_loss) * vol_metrics.min_risk_reward)
+        take_profit = entry + ((entry - stop_loss) * min_rr)
     else:
         stop_loss = entry + sl_distance
         if order_block and order_block.type == "bearish" and order_block.high > entry:
             ob_sl = order_block.high * 1.002
             if abs(ob_sl - entry) <= sl_distance * 1.5:
                 stop_loss = ob_sl
-        take_profit = entry - ((stop_loss - entry) * vol_metrics.min_risk_reward)
+        take_profit = entry - ((stop_loss - entry) * min_rr)
 
     risk = abs(entry - stop_loss)
     reward = abs(take_profit - entry)
-    rr_ratio = (reward / risk) if risk > 0 else vol_metrics.min_risk_reward
+    rr_ratio = (reward / risk) if risk > 0 else min_rr
     return entry, stop_loss, take_profit, rr_ratio
 
 
@@ -238,23 +266,23 @@ def _tf_trend_label(df: Optional[pd.DataFrame]) -> str:
     return "bullish" if ema_20 > ema_50 else "bearish"
 
 
-def _percentile_atr(df_full: pd.DataFrame) -> tuple[Optional[float], Optional[int]]:
-    """Percentile of the current ATR% among the ATR% values of the last <= 30 days."""
+def _percentile_atr(df_full: pd.DataFrame, window_bars: int, bars_per_day: int) -> tuple[Optional[float], Optional[int]]:
+    """Percentile of the current ATR% among the ATR% values of the last <= window_bars bars (~30 days)."""
     atr = ta.atr(df_full["high"], df_full["low"], df_full["close"], length=14)
     if atr is None:
         return None, None
-    atr_pct = (atr / df_full["close"] * 100).dropna().tail(PERCENTILE_WINDOW_BARS)
+    atr_pct = (atr / df_full["close"] * 100).dropna().tail(window_bars)
     if len(atr_pct) < 30:
         return None, None
     current = float(atr_pct.iloc[-1])
-    return round(float((atr_pct < current).mean() * 100), 1), max(1, round(len(atr_pct) / BARS_PER_DAY_15M))
+    return round(float((atr_pct < current).mean() * 100), 1), max(1, round(len(atr_pct) / bars_per_day))
 
 
-def _aligned_correlation(df_symbol: pd.DataFrame, df_btc: pd.DataFrame) -> Optional[float]:
-    """Pearson correlation of 15m log returns, joined on open_time (signed)."""
+def _aligned_correlation(df_symbol: pd.DataFrame, df_btc: pd.DataFrame, window_bars: int = PERCENTILE_WINDOW_BARS) -> Optional[float]:
+    """Pearson correlation of base-timeframe log returns, joined on open_time (signed)."""
     merged = pd.merge(
         df_symbol[["open_time", "close"]], df_btc[["open_time", "close"]], on="open_time", suffixes=("_s", "_b")
-    ).tail(PERCENTILE_WINDOW_BARS + 1)
+    ).tail(window_bars + 1)
     if len(merged) < 50:
         return None
     rs = np.log(merged["close_s"] / merged["close_s"].shift(1)).dropna()
@@ -306,33 +334,47 @@ def _opt_float(ctx_value: Optional[float]) -> Optional[float]:
 # ---- the analysis -----------------------------------------------------------------------------------------
 
 def analyze_frame(
-    df_15m: pd.DataFrame,
-    df_1h: Optional[pd.DataFrame],
-    df_4h: Optional[pd.DataFrame],
+    df_base: pd.DataFrame,
+    df_htf1: Optional[pd.DataFrame],
+    df_htf2: Optional[pd.DataFrame],
     ctx: AnalysisContext,
+    config: Optional[ScannerConfig] = None,
 ) -> Optional[AnalysisResult]:
     """Analyse one symbol as of ``ctx.as_of``; None when there is no qualifying setup.
 
-    Inputs may contain unclosed/future candles; they are removed here. No I/O and no clock access.
+    ``df_base`` is the base-timeframe frame (15m by default, 1h with ``base_timeframe="1h"``), ``df_htf1`` / ``df_htf2`` the
+    two higher timeframes of the config (1h/4h, or 4h/1d). Inputs may contain unclosed/future candles; they are removed
+    here. No I/O, no clock access, no global state: everything that varies comes from ``ctx`` and ``config``.
     """
+    config = config or ScannerConfig()
     as_of = ctx.as_of
     symbol = ctx.symbol
+    base_tf = config.base_timeframe
+    htf1_tf, htf2_tf = config.higher
+    bars_per_day = BARS_PER_DAY[base_tf]
+
+    # Regime filters that need nothing but the time (cheapest first)
+    if config.skip_weekends and as_of.astimezone(timezone.utc).weekday() >= 5:
+        return None
+
     def window(df, interval, length):
         df = closed_only(df, interval, as_of)
         return df.tail(length).reset_index(drop=True) if df is not None else None
 
-    full_15m = window(df_15m, "15m", WINDOW_15M)
-    df_1h = window(df_1h, "1h", WINDOW_1H)
-    df_4h = window(df_4h, "4h", WINDOW_4H)
-    if full_15m is None or len(full_15m) < 50:
+    full_base = window(df_base, base_tf, config.base_window_bars)
+    df_1h = window(df_htf1, htf1_tf, config.htf1_window_bars)
+    df_4h = window(df_htf2, htf2_tf, config.htf2_window_bars)
+    if full_base is None or len(full_base) < 50:
         return None
-    df_btc_15m = window(ctx.df_btc_15m, "15m", WINDOW_BTC_15M)
-    df_btc_1h = window(ctx.df_btc_1h, "1h", WINDOW_BTC_1H)
+    df_btc_base = window(ctx.df_btc_base, base_tf, config.base_window_bars)
+    df_btc_htf = window(ctx.df_btc_htf, htf1_tf, config.btc_htf_window_bars)
 
-    df = full_15m.tail(INDICATOR_WINDOW).reset_index(drop=True)  # indicator window, as in the original scanner
+    df = full_base.tail(config.indicator_window_bars).reset_index(drop=True)  # indicator window, as in the original scanner
 
     vol_metrics = VolatilityAnalyzer.analyze(df)
     if vol_metrics.market_regime == "choppy":  # cheapest rejection first (does not change any result)
+        return None
+    if config.min_atr_pct is not None and vol_metrics.atr / float(df["close"].iloc[-1]) * 100.0 < config.min_atr_pct:
         return None
 
     indicators = calculate_indicators(df)
@@ -367,15 +409,21 @@ def analyze_frame(
         df=df, direction=direction, liquidation_data=liq_summary, dry_run=ctx.dry_run
     )
 
-    # BTC context: trend from 1h (as before), correlation from ~30 days of 15m returns joined on time
-    btc_trend_1h = btc_macro_trend(df_btc_1h)
-    btc_trend_15m = btc_macro_trend(df_btc_15m, min_bars=50)
-    if df_btc_15m is not None and len(df_btc_15m) > 0:
-        corr_val = _aligned_correlation(full_15m, df_btc_15m)
+    # BTC context: macro trend from the first higher timeframe (1h for a 15m base), correlation from ~30 days of
+    # base-timeframe returns joined on time
+    btc_trend_macro = btc_macro_trend(df_btc_htf)
+    if base_tf == "15m":
+        btc_card_15m, btc_card_1h = btc_macro_trend(df_btc_base, min_bars=50), btc_trend_macro
+        has_btc_1h = df_btc_htf is not None and len(df_btc_htf) >= 30
+    else:  # a 1h base has no 15m BTC trend; the base BTC frame IS the 1h trend
+        btc_card_15m, btc_card_1h = None, btc_macro_trend(df_btc_base)
+        has_btc_1h = df_btc_base is not None and len(df_btc_base) >= 30
+    if df_btc_base is not None and len(df_btc_base) > 0:
+        corr_val = _aligned_correlation(full_base, df_btc_base, config.base_window_bars)
         if symbol.upper() == "BTCUSDT":
             corr_val = 1.0
         btc_adj, btc_desc = DirectionalBTCCorrelation.evaluate_adjustment(
-            symbol=symbol, direction=direction, correlation=0.5 if corr_val is None else corr_val, btc_trend=btc_trend_1h
+            symbol=symbol, direction=direction, correlation=0.5 if corr_val is None else corr_val, btc_trend=btc_trend_macro
         )
         btc_corr_label = "exempt" if symbol.upper() == "BTCUSDT" else (_corr_label(corr_val) if corr_val is not None else "medium")
     else:
@@ -403,7 +451,13 @@ def analyze_frame(
     if confidence < effective_min_confidence:
         return None
 
-    entry, sl, tp, rr_ratio = calculate_adaptive_risk_levels(df, direction, vol_metrics, structure_res.order_block)
+    alt_atr = None
+    if config.sl_atr_timeframe == "1h":  # stop measured in 1h ATR: the 1h frame is the first higher one for a 15m base
+        frame_1h = df_1h if base_tf == "15m" else df
+        if frame_1h is not None and len(frame_1h) >= 15:
+            atr_series = ta.atr(frame_1h["high"], frame_1h["low"], frame_1h["close"], length=14)
+            alt_atr = float(atr_series.iloc[-1]) if atr_series is not None and not pd.isna(atr_series.iloc[-1]) else None
+    entry, sl, tp, rr_ratio = calculate_adaptive_risk_levels(df, direction, vol_metrics, structure_res.order_block, config, alt_atr)
 
     reasoning_parts = [
         f"{dir_res.summary}",
@@ -433,13 +487,13 @@ def analyze_frame(
     )
 
     card_inputs = _build_card_inputs(
-        ctx=ctx, full_15m=full_15m, df=df, df_1h=df_1h, df_4h=df_4h, direction=direction, indicators=indicators,
+        ctx=ctx, config=config, full_base=full_base, df=df, df_htf1=df_1h, df_htf2=df_4h, direction=direction, indicators=indicators,
         vol_metrics=vol_metrics, structure_res=structure_res, entry=entry, sl=sl, tp=tp, rr=rr_ratio,
         technical_score=scoring_res.total_score, confluences=scoring_res.confluences, corr_val=corr_val,
-        btc_corr_label=btc_corr_label, btc_trend_15m=btc_trend_15m, btc_trend_1h=btc_trend_1h,
-        has_btc=df_btc_15m is not None and len(df_btc_15m) > 0,
-        has_btc_1h=df_btc_1h is not None and len(df_btc_1h) >= 30,
-        structure_tf="1h" if df_1h is not None and len(df_1h) >= 30 else "15m",
+        btc_corr_label=btc_corr_label, btc_trend_15m=btc_card_15m, btc_trend_1h=btc_card_1h,
+        has_btc=df_btc_base is not None and len(df_btc_base) > 0,
+        has_btc_1h=has_btc_1h,
+        structure_tf=htf1_tf if df_1h is not None and len(df_1h) >= 30 else base_tf,
     )
 
     long_liq = (ctx.liquidations or {}).get("long_liquidation")
@@ -484,7 +538,7 @@ def analyze_frame(
 
 
 def _build_card_inputs(
-    *, ctx, full_15m, df, df_1h, df_4h, direction, indicators, vol_metrics, structure_res, entry, sl, tp, rr,
+    *, ctx, config, full_base, df, df_htf1, df_htf2, direction, indicators, vol_metrics, structure_res, entry, sl, tp, rr,
     technical_score, confluences, corr_val, btc_corr_label, btc_trend_15m, btc_trend_1h, has_btc, has_btc_1h,
     structure_tf,
 ) -> CardInputs:
@@ -508,7 +562,8 @@ def _build_card_inputs(
     except Exception:
         pass
 
-    atr_percentile, atr_days = _percentile_atr(full_15m)
+    bars_per_day = BARS_PER_DAY[config.base_timeframe]
+    atr_percentile, atr_days = _percentile_atr(full_base, config.base_window_bars, bars_per_day)
     bb_state = "squeeze" if vol_metrics.is_squeeze else ("wide" if vol_metrics.bb_width_percentile > 80 else "normal")
 
     vol_sma = indicators["volume_sma"]
@@ -518,7 +573,7 @@ def _build_card_inputs(
     if obv is not None and len(obv) > 21:
         delta = float(obv.iloc[-1] - obv.iloc[-21])
         obv_trend = "rising" if delta > 0 else "falling" if delta < 0 else "flat"
-    quote_volume_24h = float(full_15m["quote_volume"].tail(BARS_PER_DAY_15M).sum()) if "quote_volume" in full_15m.columns else None
+    quote_volume_24h = float(full_base["quote_volume"].tail(bars_per_day).sum()) if "quote_volume" in full_base.columns else None
 
     oi_change = None
     if ctx.open_interest and ctx.open_interest_4h_ago:
@@ -542,8 +597,9 @@ def _build_card_inputs(
         session_mode=get_auto_mode(ctx.as_of).upper(),
         timezone=ctx.trading_timezone,
         ema_alignment=ema_alignment,
-        htf_1h=_tf_trend_label(df_1h),
-        htf_4h=_tf_trend_label(df_4h),
+        htf_1h=_tf_trend_label(df_htf1 if config.base_timeframe == "15m" else df),  # a 1h base IS the 1h trend
+        htf_4h=_tf_trend_label(df_htf1 if config.base_timeframe == "1h" else df_htf2),
+        timeframe=config.base_timeframe,
         adx=vol_metrics.adx,
         adx_regime=vol_metrics.market_regime,
         rsi=indicators["rsi"],

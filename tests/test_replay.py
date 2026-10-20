@@ -62,12 +62,12 @@ def test_engine_never_passes_unclosed_or_future_candles(monkeypatch):
     seen = []
     real = engine.analyze_frame
 
-    def spy(df15, df1h, df4h, ctx):
+    def spy(df15, df1h, df4h, ctx, cfg=None):
         limit = int(ctx.as_of.timestamp() * 1000)
-        for df, step in ((df15, M15), (df1h, H1), (df4h, H4), (ctx.df_btc_15m, M15), (ctx.df_btc_1h, H1)):
+        for df, step in ((df15, M15), (df1h, H1), (df4h, H4), (ctx.df_btc_base, M15), (ctx.df_btc_htf, H1)):
             if df is not None and len(df):
                 seen.append(int(df["open_time"].iloc[-1]) + step <= limit)
-        return real(df15, df1h, df4h, ctx)
+        return real(df15, df1h, df4h, ctx, cfg)
 
     monkeypatch.setattr(engine, "analyze_frame", spy)
     sol, _ = series("SOLUSDT", 3, 0.0006)
@@ -87,7 +87,7 @@ def test_candidate_equals_analysis_of_data_cut_at_as_of():
         return out.tail(n) if n else out  # the same window lengths the live scanner fetches
 
     ctx = AnalysisContext(symbol="SOLUSDT", as_of=AS_OF, funding_rate=0.0001, open_interest=1100.0, open_interest_4h_ago=1000.0,
-                          liquidations=None, df_btc_15m=prefix(btc.k15, M15, 2880), df_btc_1h=prefix(btc.k1h, H1, 100), tick_size=0.01,
+                          liquidations=None, df_btc_base=prefix(btc.k15, M15, 2880), df_btc_htf=prefix(btc.k1h, H1, 100), tick_size=0.01,
                           dry_run=True, min_confidence=0.0, min_confluence=0)
     direct = analyze_frame(prefix(sol.k15, M15, 2880), prefix(sol.k1h, H1, 60), prefix(sol.k4h, H4, 50), ctx)
     assert direct.card_inputs.to_dict() == row["card_inputs"] and direct.confidence == row["confidence"]
@@ -112,7 +112,7 @@ def test_live_card_equals_replay_card_byte_for_byte():
 
     btc_closed15 = btc.k15[btc.k15["open_time"] + M15 <= AS_OF_MS]
     btc_closed1h = btc.k1h[btc.k1h["open_time"] + H1 <= AS_OF_MS]
-    live = asyncio.run(scanner.analyze_symbol("SOLUSDT", as_of=AS_OF, df_btc_15m=btc_closed15.tail(2880), df_btc_1h=btc_closed1h.tail(100)))
+    live = asyncio.run(scanner.analyze_symbol("SOLUSDT", as_of=AS_OF, df_btc_base=btc_closed15.tail(2880), df_btc_htf=btc_closed1h.tail(100)))
 
     assert live is not None
     assert render_card(live.card_inputs).encode() == row["card_text"].encode()  # no news on either side
@@ -166,12 +166,12 @@ def test_resume_gives_the_same_shards_as_an_uninterrupted_run(tmp_path, monkeypa
         def close(self): pass
 
     monkeypatch.setattr(runner, "BinanceVision", FakeBV)
-    monkeypatch.setattr(runner, "load_series", lambda bv, symbol, first, last: sol if symbol == "SOLUSDT" else btc)
+    monkeypatch.setattr(runner, "load_series", lambda bv, symbol, first, last, intervals=None: sol if symbol == "SOLUSDT" else btc)
 
     # "months" are just chunk labels here: two chunks inside the synthetic history
     def task(run_dir):
         return {"symbol": "SOLUSDT", "months": ["2026-10", "2026-11"], "run_dir": str(run_dir), "data_dir": str(tmp_path),
-                "settings": relaxed().__dict__, "date_from": "2026-10-14", "date_to": "2026-10-16"}
+                "settings": relaxed().to_dict(), "date_from": "2026-10-14", "date_to": "2026-10-16"}
 
     full_dir, resumed_dir = tmp_path / "full", tmp_path / "resumed"
     runner.process_symbol(task(full_dir))

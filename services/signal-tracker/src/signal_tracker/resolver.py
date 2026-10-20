@@ -15,6 +15,8 @@ from shared.binance_client import BinanceFuturesClient
 from shared.config import get_config
 from shared.database import get_db
 from shared.labeling import OutcomeLabel, label_outcome
+from shared.position_policy import PositionPolicy
+from shared.scanner_config import ScannerConfig, load_scanner_config
 from shared.logger import get_logger
 from shared.models import (
     TradeSignal,
@@ -43,13 +45,14 @@ class ResolutionResult:
 class SignalResolver:
     """Labels signals whose horizon has passed."""
 
-    def __init__(self, exchange: Optional[BinanceFuturesClient] = None):
+    def __init__(self, exchange: Optional[BinanceFuturesClient] = None, scanner_config: Optional[ScannerConfig] = None):
         self.exchange = exchange or BinanceFuturesClient()
         self.config = get_config()
+        self.scanner_config = scanner_config or load_scanner_config()  # SCANNER_CONFIG_PATH; unset = defaults (E00)
 
     @property
     def horizon_hours(self) -> int:
-        return self.config.signal_tracking_window_hours
+        return self.scanner_config.horizon(self.config.signal_tracking_window_hours)
 
     def get_expired_signals(self, now: Optional[datetime] = None) -> list[TradeSignal]:
         """Signals without an outcome whose horizon is fully in the past (naive-UTC ``now``)."""
@@ -77,13 +80,14 @@ class SignalResolver:
         return float(atr_pct) / 100.0 * float(signal.entry_price) if atr_pct else 0.0
 
     def resolve_signal(self, signal: TradeSignal) -> Optional[ResolutionResult]:
-        """Fetch the 15m bars after signal_ts and label the signal; None if the data is not complete."""
+        """Fetch the label-timeframe bars after signal_ts and label the signal; None if the data is not complete."""
         try:
             signal_ts = to_naive_utc(signal.signal_ts).replace(tzinfo=timezone.utc)
             start_ms = int(signal_ts.timestamp() * 1000)
             end_ms = start_ms + self.horizon_hours * 3_600_000
+            cfg = self.scanner_config
             klines = self.exchange.get_klines(
-                symbol=signal.symbol, interval="15m", limit=self.horizon_hours * 4 + 2,
+                symbol=signal.symbol, interval=cfg.label_tf, limit=self.horizon_hours * 3_600_000 // cfg.label_bar_ms + 2,
                 start_time=start_ms, end_time=end_ms,
             )
             if not klines:
@@ -100,6 +104,8 @@ class SignalResolver:
                 horizon_hours=self.horizon_hours,
                 fees=self.config.taker_fee_rate,
                 signal_ts=signal_ts,
+                policy=cfg.position_policy if cfg.position_policy != PositionPolicy() else None,  # None: fees from TAKER_FEE_RATE
+                bar_ms=cfg.label_bar_ms,
             )
             if label is None:
                 logger.warning("Label window incomplete, will retry", signal_id=signal.id)
