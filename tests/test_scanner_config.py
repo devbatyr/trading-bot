@@ -259,3 +259,21 @@ def test_run_id_carries_the_experiment_id_and_settings_round_trip():
     s = settings(ScannerConfig(experiment_id="E01", min_atr_pct=0.4, base_timeframe="1h"))
     again = ReplaySettings.from_dict(json.loads(json.dumps(s.to_dict())))
     assert again == s and again.to_dict()["scanner"]["min_atr_pct"] == 0.4
+
+
+def test_intervals_needed_and_cli_flags(monkeypatch):
+    from shared.scanner_config import ScannerConfig
+    from signal_generator.replay import __main__ as cli
+
+    assert ScannerConfig().intervals_needed() == ["15m", "1h", "4h"]
+    assert one_hour().intervals_needed() == ["1h", "4h", "1d"]  # no 15m download when labels are on the base timeframe
+    assert ScannerConfig(base_timeframe="1h", label_timeframe="15m").intervals_needed() == ["15m", "1h", "4h", "1d"]
+
+    captured = {}
+    monkeypatch.setattr(cli, "run_replay", lambda *a, **k: captured.update(k) or "rid")
+    import tempfile, os
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "E77.json")
+        open(path, "w").write(json.dumps({"id": "E77", "base_timeframe": "1h"}))
+        assert cli.main(["run", "--from", "2026-01-01", "--to", "2026-01-02", "--config", path]) == 0
+    assert captured["workers"] == 2 and captured["config"].experiment_id == "E77" and captured["config"].base_timeframe == "1h"
