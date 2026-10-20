@@ -73,7 +73,7 @@ def test_a_group_is_never_on_both_sides_of_the_split():
     ts = pd.to_datetime(["2026-06-30 10:00", "2026-07-01 03:00", "2026-07-01 13:00", "2026-07-01 18:00", "2026-07-02 09:00"], utc=True)
     df = pd.DataFrame({"ts": ts, "symbol": ["A", "A", "A", "B", "A"]})
     df["group_id"] = df["symbol"] + ":" + df["ts"].dt.strftime("%Y-%m-%d")
-    train, test, dropped = readiness.split_by_time(df, pd.Timestamp("2026-01-01", tz="UTC"), cut, cut, pd.Timestamp("2026-09-01", tz="UTC"))
+    train, test, dropped, embargoed = readiness.split_by_time(df, pd.Timestamp("2026-01-01", tz="UTC"), cut, cut, pd.Timestamp("2026-09-01", tz="UTC"))
     assert set(df.loc[train, "group_id"]).isdisjoint(set(df.loc[test, "group_id"]))
     assert dropped == 1  # A:2026-07-01 13:00 shares its group with the train row at 03:00
     assert list(df.loc[test, "symbol"] + df.loc[test, "ts"].dt.strftime(":%d-%H")) == ["B:01-18", "A:02-09"]
@@ -126,3 +126,25 @@ def test_jsonl_input_gives_monthly_table_without_the_criterion(data_dir, tmp_pat
                 "outcome": row["label"]["outcome"], "r_multiple": row["label"]["r_multiple"], "fees_r": 0.2, "reach_1r": row["label"]["reach_1r"]}}) + "\n")
     out = run_cli(["--jsonl", str(path)], capsys)
     assert "2026-03" in out.out and "пропущен" in out.out
+
+
+def test_embargo_drops_train_rows_whose_label_window_reaches_into_test():
+    import pandas as pd
+
+    ts = pd.to_datetime(["2026-06-29 23:00", "2026-06-30 07:00", "2026-06-30 21:00", "2026-07-01 05:00"], utc=True)
+    df = pd.DataFrame({"ts": ts, "symbol": ["A", "B", "C", "D"]})
+    df["group_id"] = df["symbol"] + ":" + df["ts"].dt.strftime("%Y-%m-%d")
+    t = lambda s: pd.Timestamp(s, tz="UTC")
+    train, test, _, embargoed = readiness.split_by_time(df, t("2026-01-01"), t("2026-07-01"), t("2026-07-01"), t("2026-09-01"), horizon_hours=12)
+    assert embargoed == 1 and list(df.loc[train, "symbol"]) == ["A", "B"]  # C closes at 09:00 on 07-01 > test start
+    assert list(df.loc[test, "symbol"]) == ["D"]
+    _, _, _, none = readiness.split_by_time(df, t("2026-01-01"), t("2026-07-01"), t("2026-07-01"), t("2026-09-01"), horizon_hours=1)
+    assert none == 0
+
+
+def test_criterion_uses_net_r_with_slippage_when_available(data_dir):
+    write_run(data_dir, "r3", informative=True)
+    df = readiness.drop_holdout(readiness.load_run("r3"), False)
+    assert readiness.readiness(df)["net_col"] == "net_r_slip"
+    df["net_r_slip"] = np.nan  # a run labelled before migration 008 has no notionals
+    assert readiness.readiness(df)["net_col"] == "net_r"

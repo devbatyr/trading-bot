@@ -150,13 +150,16 @@ def feature_matrix(df: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([X, dummies], axis=1)
 
 
-def split_by_time(df: pd.DataFrame, train_start, train_end, test_start, test_end) -> tuple[pd.Series, pd.Series, int]:
-    """Boolean masks (train: [train_start, train_end), test: [test_start, test_end)) and the number of test rows dropped
-    because their group_id also occurs in train (a group is never on both sides)."""
+def split_by_time(df: pd.DataFrame, train_start, train_end, test_start, test_end, horizon_hours: float = 0.0):
+    """Boolean masks (train: [train_start, train_end), test: [test_start, test_end)), the number of test rows dropped
+    because their group_id also occurs in train (a group is never on both sides), and the number of train rows dropped
+    by the embargo: a train label window (signal_ts + horizon) must end before test_start."""
     train = (df["ts"] >= train_start) & (df["ts"] < train_end)
+    embargoed = train & (df["ts"] + pd.Timedelta(hours=horizon_hours) >= test_start)
+    train = train & ~embargoed
     test = (df["ts"] >= test_start) & (df["ts"] < test_end)
     shared = test & df["group_id"].isin(set(df.loc[train, "group_id"]))
-    return train, test & ~shared, int(shared.sum())
+    return train, test & ~shared, int(shared.sum()), int(embargoed.sum())
 
 
 def month_bounds(first: str, last: str):
@@ -178,13 +181,15 @@ def _models():
     }
 
 
-def evaluate_models(df: pd.DataFrame, X: pd.DataFrame, train: pd.Series, test: pd.Series, net_col: str = "net_r") -> dict:
+def evaluate_models(df: pd.DataFrame, X: pd.DataFrame, train: pd.Series, test: pd.Series, net_col: str | None = None) -> dict:
     """Fit both models on train (reach_1r known), score test; AUC and net R of the top / bottom 20 % by score."""
     from sklearn.metrics import roc_auc_score
 
     tr = train & df["reach_1r"].notna()
     te = test & df["reach_1r"].notna()
-    out = {"n_train": int(tr.sum()), "n_test": int(te.sum())}
+    if net_col is None:  # judged with extra slippage when the run has the notionals, else without
+        net_col = "net_r_slip" if df.loc[te, "net_r_slip"].notna().all() and te.any() else "net_r"
+    out = {"n_train": int(tr.sum()), "n_test": int(te.sum()), "net_col": net_col}
     y_tr, y_te = df.loc[tr, "reach_1r"].astype(int), df.loc[te, "reach_1r"].astype(int)
     if tr.sum() < 50 or te.sum() < 50 or y_tr.nunique() < 2 or y_te.nunique() < 2:
         return {**out, "error": "not enough labelled rows in train/test"}
@@ -204,16 +209,18 @@ def evaluate_models(df: pd.DataFrame, X: pd.DataFrame, train: pd.Series, test: p
     return out
 
 
-def readiness(df: pd.DataFrame) -> dict:
+def readiness(df: pd.DataFrame, horizon_hours: float = 4.0) -> dict:
     """The section-5 criterion on the non-holdout rows of ``df`` (needs structured features)."""
     train_start, train_end = month_bounds(*TRAIN_MONTHS)
     test_start, test_end = month_bounds(*TEST_MONTHS)
-    train, test, dropped = split_by_time(df, train_start, train_end, test_start, test_end)
+    train, test, dropped, embargoed = split_by_time(df, train_start, train_end, test_start, test_end, horizon_hours)
     test_months = {m: int((test & (df["month"] == m)).sum()) for m in pd.period_range(TEST_MONTHS[0], TEST_MONTHS[1], freq="M").strftime("%Y-%m")}
     res = evaluate_models(df, feature_matrix(df), train, test)
     res["test_month_counts"] = test_months
     res["months_enough_cards"] = all(n >= MIN_CARDS_PER_TEST_MONTH for n in test_months.values())
     res["groups_dropped_from_test"] = dropped
+    res["train_dropped_by_embargo"] = embargoed
+    res["horizon_hours"] = horizon_hours
     res["ready"] = bool(res["months_enough_cards"] and any(res.get(m, {}).get("passes") for m in ("logistic", "gboost")))
     res["train"], res["test"] = list(TRAIN_MONTHS), list(TEST_MONTHS)
     res["reach_1r_proxy"] = bool(df["reach_1r_proxy"].any())
@@ -279,7 +286,8 @@ def print_report(table, eco, ready, include_holdout):
         print(f"  {name:9s} AUC {r['auc']:.3f}   net_r верхние 20 %: {_num(r['net_r_top20'])}   нижние 20 %: {_num(r['net_r_bottom20'])}   "
               f"(среднее по тесту {_num(r['net_r_test_mean'])})   {'ПРОШЁЛ' if r['passes'] else 'не прошёл'}")
     counts = ", ".join(f"{m}: {n}" + ("" if n >= MIN_CARDS_PER_TEST_MONTH else " (<300!)") for m, n in ready["test_month_counts"].items())
-    print(f"  карточек по месяцам теста: {counts}; групп убрано из теста: {ready['groups_dropped_from_test']}")
+    print(f"  карточек по месяцам теста: {counts}; групп убрано из теста: {ready['groups_dropped_from_test']}; "
+          f"train убрано эмбарго (горизонт {ready['horizon_hours']} ч): {ready['train_dropped_by_embargo']}; net_r для критерия: {ready['net_col']}")
     print(f"  ИТОГ: данные {'ГОТОВЫ' if ready['ready'] else 'НЕ готовы'} к обучению")
 
 
@@ -307,7 +315,9 @@ def main(argv=None) -> int:
     shown = drop_holdout(df, args.include_holdout)
     table = monthly_table(shown)
     eco = economics(table, shown)
-    ready = readiness(drop_holdout(df, False)) if args.run_id else None
+    sc = (meta.get("settings") or {}).get("scanner") or {}
+    horizon = float(sc.get("horizon_hours") or (meta.get("settings") or {}).get("horizon_hours") or 4)
+    ready = readiness(drop_holdout(df, False), horizon) if args.run_id else None
 
     print_report(table, eco, ready, args.include_holdout)
     settings = meta.get("settings")
