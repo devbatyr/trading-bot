@@ -166,7 +166,7 @@ def test_resume_gives_the_same_shards_as_an_uninterrupted_run(tmp_path, monkeypa
         def close(self): pass
 
     monkeypatch.setattr(runner, "BinanceVision", FakeBV)
-    monkeypatch.setattr(runner, "load_series", lambda bv, symbol, first, last, intervals=None: sol if symbol == "SOLUSDT" else btc)
+    monkeypatch.setattr(runner, "load_series", lambda bv, symbol, first, last, intervals=None, lookback=None: sol if symbol == "SOLUSDT" else btc)
 
     # "months" are just chunk labels here: two chunks inside the synthetic history
     def task(run_dir):

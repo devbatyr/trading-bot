@@ -184,11 +184,15 @@ def calculate_indicators(df: pd.DataFrame) -> dict:
 
 def determine_higher_tf_trend(df_1h: Optional[pd.DataFrame], df_4h: Optional[pd.DataFrame]) -> Optional[str]:
     """Higher timeframe trend alignment from 1h and 4h klines (aligned_bullish / aligned_bearish / mixed)."""
-    trend_1h = trend_4h = None
-    if df_1h is not None and len(df_1h) >= 20:
-        trend_1h = "bullish" if ta.ema(df_1h["close"], length=20).iloc[-1] > ta.ema(df_1h["close"], length=50).iloc[-1] else "bearish"
-    if df_4h is not None and len(df_4h) >= 20:
-        trend_4h = "bullish" if ta.ema(df_4h["close"], length=20).iloc[-1] > ta.ema(df_4h["close"], length=50).iloc[-1] else "bearish"
+    def trend(df):
+        if df is None or len(df) < 20:
+            return None
+        ema_20, ema_50 = ta.ema(df["close"], length=20), ta.ema(df["close"], length=50)
+        if ema_50 is None:  # fewer than 50 candles: no EMA50, the frame says nothing (was an AttributeError)
+            return None
+        return "bullish" if ema_20.iloc[-1] > ema_50.iloc[-1] else "bearish"
+
+    trend_1h, trend_4h = trend(df_1h), trend(df_4h)
     if trend_1h and trend_4h:
         return f"aligned_{trend_1h}" if trend_1h == trend_4h else "mixed"
     return trend_1h or trend_4h

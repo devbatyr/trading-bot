@@ -97,6 +97,13 @@ class ScannerConfig:
     def horizon(self, default_hours: int) -> int:
         return self.horizon_hours or default_hours
 
+    def lookback_days(self, minimum: int = 32) -> int:
+        """Days of history before the first step: the longest window (percentile / correlation, or the slower higher frame)."""
+        day = TIMEFRAME_MS["1d"]
+        htf = max(self.htf1_window_bars * TIMEFRAME_MS[self.higher[0]], self.htf2_window_bars * TIMEFRAME_MS[self.higher[1]],
+                  self.btc_htf_window_bars * TIMEFRAME_MS[self.higher[0]])
+        return max(minimum, self.percentile_window_days + 2, -(-htf // day) + 2)
+
     def intervals_needed(self) -> list[str]:
         """Candle intervals replay/live must have for this config (base, the two higher ones, and the label bars)."""
         return sorted({self.base_timeframe, *self.higher, self.label_tf}, key=lambda t: TIMEFRAME_MS[t])

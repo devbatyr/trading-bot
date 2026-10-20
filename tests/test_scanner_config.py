@@ -291,3 +291,16 @@ def test_e00_file_is_the_default_config_and_replays_identically():
     a, _ = replay_steps(sol, btc, WED, WED + timedelta(hours=8), settings(), tick_size=0.01)
     b, _ = replay_steps(sol, btc, WED, WED + timedelta(hours=8), settings(cfg), tick_size=0.01)
     assert a and dump(a) == dump(b)
+
+
+def test_lookback_covers_the_slowest_window_and_short_higher_frames_do_not_crash():
+    import pandas as pd
+    from shared.scanner_config import ScannerConfig
+    from signal_generator.analysis import determine_higher_tf_trend
+
+    assert ScannerConfig().lookback_days() == 32  # E00 loads exactly what it did before
+    assert one_hour().lookback_days() >= 52  # 50 daily candles for the second higher frame
+    short = pd.DataFrame({"close": [float(i) for i in range(1, 36)]})  # 20 <= len < 50: no EMA50
+    long = pd.DataFrame({"close": [float(i) for i in range(1, 80)]})
+    assert determine_higher_tf_trend(long, short) == "bullish"
+    assert determine_higher_tf_trend(short, short) is None

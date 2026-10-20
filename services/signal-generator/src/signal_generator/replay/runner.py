@@ -44,9 +44,10 @@ def _utc(d: date, hour: int = 0, minute: int = 0) -> datetime:
     return datetime(d.year, d.month, d.day, hour, minute, tzinfo=timezone.utc)
 
 
-def load_series(bv: BinanceVision, symbol: str, first: date, last: date, intervals: Optional[list[str]] = None) -> SeriesData:
+def load_series(bv: BinanceVision, symbol: str, first: date, last: date, intervals: Optional[list[str]] = None,
+                lookback_days: int = LOOKBACK_DAYS) -> SeriesData:
     """Candles of the needed intervals (default: 15m/1h/4h as before); the rest stay empty and are never read."""
-    start = first - timedelta(days=LOOKBACK_DAYS)
+    start = first - timedelta(days=lookback_days)
     end = last + timedelta(days=1)  # candles after the last step are needed to label the final signals
     wanted = intervals or ["15m", "1h", "4h"]
     frames = {SERIES_FIELD[tf]: bv.klines(symbol, tf, start, end) for tf in wanted}
@@ -75,8 +76,9 @@ def process_symbol(task: dict) -> dict:
         try:
             first, last = max(date_from, min(pending)), min(date_to, next_month(max(pending)) - timedelta(days=1))
             needed = settings.scanner.intervals_needed()
-            series = load_series(bv, symbol, first, last, needed)
-            btc = series if symbol == BTC else load_series(bv, BTC, first, last, needed)
+            lookback = settings.scanner.lookback_days()
+            series = load_series(bv, symbol, first, last, needed, lookback)
+            btc = series if symbol == BTC else load_series(bv, BTC, first, last, needed, lookback)
             tick = bv.tick_sizes().get(symbol)
         finally:
             bv.close()
