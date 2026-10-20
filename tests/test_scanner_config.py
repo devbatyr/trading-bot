@@ -277,3 +277,17 @@ def test_intervals_needed_and_cli_flags(monkeypatch):
         open(path, "w").write(json.dumps({"id": "E77", "base_timeframe": "1h"}))
         assert cli.main(["run", "--from", "2026-01-01", "--to", "2026-01-02", "--config", path]) == 0
     assert captured["workers"] == 2 and captured["config"].experiment_id == "E77" and captured["config"].base_timeframe == "1h"
+
+
+def test_e00_file_is_the_default_config_and_replays_identically():
+    from pathlib import Path
+
+    from shared.scanner_config import ScannerConfig
+    from signal_generator.replay.engine import replay_steps
+
+    cfg = ScannerConfig.from_file(Path(__file__).resolve().parents[1] / "experiments" / "E00.json")
+    assert cfg == ScannerConfig() and cfg.experiment_id == "E00"
+    sol, btc, _ = find(WED)
+    a, _ = replay_steps(sol, btc, WED, WED + timedelta(hours=8), settings(), tick_size=0.01)
+    b, _ = replay_steps(sol, btc, WED, WED + timedelta(hours=8), settings(cfg), tick_size=0.01)
+    assert a and dump(a) == dump(b)

@@ -1,0 +1,47 @@
+{
+  "id": "E00",
+  "description": "Baseline: the platform before phase 3 (every default written out explicitly)",
+  "hypothesis": "-",
+  "experiment_id": "E00",
+  "sl_atr_mult": null,
+  "sl_atr_timeframe": "base",
+  "min_sl_pct": null,
+  "use_order_block_sl": true,
+  "min_risk_reward": null,
+  "base_timeframe": "15m",
+  "higher_timeframes": null,
+  "indicator_window_bars": 200,
+  "percentile_window_days": 30,
+  "htf1_window_bars": 60,
+  "htf2_window_bars": 50,
+  "btc_htf_window_bars": 100,
+  "horizon_hours": null,
+  "label_timeframe": null,
+  "skip_weekends": false,
+  "one_signal_per_symbol_per_day": false,
+  "min_atr_pct": null,
+  "position_policy": {
+    "partials": [
+      [
+        1.0,
+        0.5
+      ],
+      [
+        2.0,
+        0.3
+      ]
+    ],
+    "breakeven_after_first_partial": true,
+    "trail_atr_mult": 1.0,
+    "trail_activation_r": 1.5,
+    "trail_after_last_partial": true,
+    "entry_mode": "market",
+    "limit_fill_bars": 4,
+    "taker_fee": 0.0005,
+    "maker_fee": 0.0002,
+    "slippage": 0.0,
+    "tp_fill_type": "taker",
+    "stagnation_exit_hours": null,
+    "stagnation_min_move_pct": 0.3
+  }
+}
