@@ -1,0 +1,47 @@
+{
+  "id": "E01",
+  "description": "Hypothesis 1a: wide stop (3 ATR, min 1.5 % of price), no order-block stop, 12 h horizon",
+  "hypothesis": "Fees in R fall 3-4x with a wider stop; gross R stays ~0. See docs/research/experiments.md#E01",
+  "experiment_id": "E01",
+  "sl_atr_mult": 3.0,
+  "sl_atr_timeframe": "base",
+  "min_sl_pct": 1.5,
+  "use_order_block_sl": false,
+  "min_risk_reward": null,
+  "base_timeframe": "15m",
+  "higher_timeframes": null,
+  "indicator_window_bars": 200,
+  "percentile_window_days": 30,
+  "htf1_window_bars": 60,
+  "htf2_window_bars": 50,
+  "btc_htf_window_bars": 100,
+  "horizon_hours": 12,
+  "label_timeframe": null,
+  "skip_weekends": false,
+  "one_signal_per_symbol_per_day": false,
+  "min_atr_pct": null,
+  "position_policy": {
+    "partials": [
+      [
+        1.0,
+        0.5
+      ],
+      [
+        2.0,
+        0.3
+      ]
+    ],
+    "breakeven_after_first_partial": true,
+    "trail_atr_mult": 1.0,
+    "trail_activation_r": 1.5,
+    "trail_after_last_partial": true,
+    "entry_mode": "market",
+    "limit_fill_bars": 4,
+    "taker_fee": 0.0005,
+    "maker_fee": 0.0002,
+    "slippage": 0.0,
+    "tp_fill_type": "taker",
+    "stagnation_exit_hours": null,
+    "stagnation_min_move_pct": 0.3
+  }
+}
