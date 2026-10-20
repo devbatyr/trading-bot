@@ -173,6 +173,25 @@ curl 'localhost:8000/api/v1/dataset/export?source=all&from=2026-01-01&to=2026-10
 python -m api_gateway.dataset_export --out dataset.jsonl --from 2026-01-01 --to 2026-10-18 --source all   # без HTTP
 ```
 
+## Эксперименты Фазы 3
+
+Любой параметр сканера/разметки/управления позицией задаётся файлом `experiments/<id>.json` (`ScannerConfig`, `shared/src/shared/scanner_config.py`; образец — `experiments/E00.json`, поведение по умолчанию). Без `--config` replay, боевой сканер, разметка и `position_manager` работают как раньше.
+
+```bash
+# 1. гипотеза записывается в docs/research/experiments.md ДО прогона; конфиг — копия E00.json с изменёнными полями
+# 2. прогон (на этом сервере только --workers 2; отложенные 2026-09/10 в экспериментах не прогоняем)
+python -m signal_generator.replay run --from 2026-01-01 --to 2026-08-31 --config experiments/E01.json --workers 2 --run-id E01-v1
+# 3. оценка: помесячная таблица, экономика, критерий готовности, строка журнала, <REPLAY_DATA_DIR>/runs/E01-v1/readiness.json
+python -I scripts/analysis/readiness.py --run-id E01-v1 --hypothesis "..." [--changes "..."]
+python -I scripts/analysis/readiness.py --jsonl dataset.jsonl      # только таблица и экономика (в экспорте нет признаков)
+```
+
+- Параметры: геометрия стопа (`sl_atr_mult`, `sl_atr_timeframe`, `min_sl_pct`, `use_order_block_sl`, `min_risk_reward`), таймфреймы (`base_timeframe` 15m/1h, `higher_timeframes`, `horizon_hours`, `label_timeframe`), фильтры режима (`skip_weekends`, `min_atr_pct`, `one_signal_per_symbol_per_day`), политика позиции (`position_policy`: частичные выходы, безубыток, трейлинг, лимитный вход, комиссии/проскальзывание, выход по стагнации). Неизвестное поле в файле — ошибка; `id`/`description`/`hypothesis` — только пометки.
+- Для базового таймфрейма 1h скачиваются 1h/4h/1d (15m не нужен, пока `label_timeframe` не задан отдельно). Свеча считается закрытой, если `open_time + интервал ≤ as_of`; дневные свечи — только закрытые.
+- `run_id` по умолчанию содержит id эксперимента (`E01-replay-...`); полный конфиг лежит в `replay_runs.params` и в `<run_dir>/meta.json`.
+- `readiness.py` скрывает отложенные месяцы 2026-09 и 2026-10: без `--include-holdout` ни одной цифры по ним нет. Флаг печатает предупреждение; для настройки его использовать нельзя.
+- Живой стек на конфиг по умолчанию; чтобы сканер и трекер читали эксперимент, нужна переменная `SCANNER_CONFIG_PATH` (в compose/helm не прописана).
+
 ## Сборка образов
 
 Зависимости закреплены в `shared/requirements.txt` и `services/*/requirements.txt` (`uv pip compile --python-version 3.12 --python-platform linux`). Слой с зависимостями кэшируется и меняется только вместе с requirements. На медленном канале собирайте образы по одному: `COMPOSE_PARALLEL_LIMIT=1 docker compose build`.
