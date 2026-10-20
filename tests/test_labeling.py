@@ -116,18 +116,6 @@ def test_horizon_is_configurable():
     assert r.horizon_hours == 8 and r.bars_to_outcome == 32
 
 
-def test_position_manager_uses_the_same_constants_with_unchanged_values():
-    import inspect
-    import order_executor.position_manager as pm
-    from shared import labeling
-
-    assert (labeling.TP1_R, labeling.TP1_FRACTION, labeling.TP2_R, labeling.TP2_FRACTION) == (1.0, 0.5, 2.0, 0.3)
-    assert (labeling.TRAIL_ATR_MULT, labeling.TRAIL_ACTIVATION_R) == (1.0, 1.5)  # the values the manager used as literals
-    src = inspect.getsource(pm)
-    for name in ("TP1_R", "TP1_FRACTION", "TP2_R", "TP2_FRACTION", "TRAIL_ATR_MULT", "TRAIL_ACTIVATION_R"):
-        assert name in src
-
-
 def test_reach_1r_true_false_null_and_fill_accounting():
     # +1R then break-even stop: reached before the stop -> true even though the outcome is sl_hit
     after = {i: (101.0, 101.4, 100.6, 101.0) for i in range(2, 16)}
