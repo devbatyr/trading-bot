@@ -139,6 +139,37 @@ def economics(table: list[dict], df: pd.DataFrame) -> dict:
     }
 
 
+def control_comparison(df: pd.DataFrame, control: pd.DataFrame) -> dict:
+    """Per month experiment - control (gross R and net R with extra slippage, filled trades) and the months with a positive difference."""
+    def monthly(d):
+        f = d[d["outcome"] != "unfilled"]
+        return f.groupby("month").agg(n=("r", "size"), gross=("r", "mean"), net_slip=("net_r_slip", "mean"))
+
+    e, c = monthly(df), monthly(control)
+    t = e.join(c, how="inner", lsuffix="_exp", rsuffix="_ctl")
+    t["d_gross"], t["d_net_slip"] = t["gross_exp"] - t["gross_ctl"], t["net_slip_exp"] - t["net_slip_ctl"]
+    total = lambda d, col: float(d[d["outcome"] != "unfilled"][col].mean())
+    rows = [{"month": m, **{k: (None if pd.isna(v) else float(v)) for k, v in r.items()}} for m, r in t.iterrows()]
+    return {
+        "months": rows,
+        "total": {"gross_exp": total(df, "r"), "gross_ctl": total(control, "r"),
+                  "net_slip_exp": total(df, "net_r_slip"), "net_slip_ctl": total(control, "net_r_slip")},
+        "months_gross_positive": int((t["d_gross"] > 0).sum()), "months_net_slip_positive": int((t["d_net_slip"] > 0).sum()), "months_total": int(len(t)),
+    }
+
+
+def print_control(cmp: dict, control_id: str) -> None:
+    print(f"\nЭксперимент - контроль ({control_id}), исполненные сделки:")
+    print("Месяц     n_эксп  n_контр  gross_эксп  gross_контр  разн.gross  net+slip_эксп  net+slip_контр  разн.net+slip")
+    for m in cmp["months"]:
+        print(f"{m['month']}  {int(m['n_exp']):6d}  {int(m['n_ctl']):7d}  {_num(m['gross_exp']):>10}  {_num(m['gross_ctl']):>11}  {_num(m['d_gross']):>10}  "
+              f"{_num(m['net_slip_exp']):>13}  {_num(m['net_slip_ctl']):>14}  {_num(m['d_net_slip']):>13}")
+    t = cmp["total"]
+    print(f"Всего: gross {_num(t['gross_exp'])} против {_num(t['gross_ctl'])} (разн. {_num(t['gross_exp'] - t['gross_ctl'])}); "
+          f"net+slip {_num(t['net_slip_exp'])} против {_num(t['net_slip_ctl'])} (разн. {_num(t['net_slip_exp'] - t['net_slip_ctl'])})")
+    print(f"Месяцев с разницей > 0: gross {cmp['months_gross_positive']} из {cmp['months_total']}, net+slip {cmp['months_net_slip_positive']} из {cmp['months_total']}")
+
+
 # ---- readiness criterion --------------------------------------------------------------------------------------------
 
 def feature_matrix(df: pd.DataFrame) -> pd.DataFrame:
@@ -297,6 +328,7 @@ def main(argv=None) -> int:
     ap.add_argument("--jsonl")
     ap.add_argument("--include-holdout", action="store_true", help="also show 2026-09 and 2026-10 (never use them for tuning)")
     ap.add_argument("--journal-id", default=None, help="id for the journal row (default: experiment id of the run)")
+    ap.add_argument("--control", default=None, help="run id of the paired control (same config + direction_override random): per-month experiment - control")
     ap.add_argument("--hypothesis", default="—")
     ap.add_argument("--changes", default=None, help="text for the 'Изменения' column (default: fields that differ from E00)")
     args = ap.parse_args(argv)
@@ -320,6 +352,10 @@ def main(argv=None) -> int:
     ready = readiness(drop_holdout(df, False), horizon) if args.run_id else None
 
     print_report(table, eco, ready, args.include_holdout)
+    comparison = None
+    if args.control:
+        comparison = control_comparison(drop_holdout(df, False), drop_holdout(load_run(args.control), False))
+        print_control(comparison, args.control)
     settings = meta.get("settings")
     journal_id = args.journal_id or (settings or {}).get("scanner", {}).get("experiment_id") or "E??"
     changes = args.changes or (changes_vs_default(settings) if settings else "—")
@@ -328,7 +364,7 @@ def main(argv=None) -> int:
 
     if args.run_id:
         result = {"run_id": args.run_id, "code_version": meta.get("code_version"), "settings": settings, "holdout_included": args.include_holdout,
-                  "monthly": table, "economics": eco, "readiness": ready, "journal_row": row}
+                  "monthly": table, "economics": eco, "readiness": ready, "control": args.control, "control_comparison": comparison, "journal_row": row}
         (run_dir(args.run_id) / "readiness.json").write_text(json.dumps(result, indent=1, ensure_ascii=False, default=float))
         print(f"\nJSON: {run_dir(args.run_id) / 'readiness.json'}")
     return 0

@@ -148,3 +148,16 @@ def test_criterion_uses_net_r_with_slippage_when_available(data_dir):
     assert readiness.readiness(df)["net_col"] == "net_r_slip"
     df["net_r_slip"] = np.nan  # a run labelled before migration 008 has no notionals
     assert readiness.readiness(df)["net_col"] == "net_r"
+
+
+def test_control_comparison_table_and_positive_month_count(data_dir, capsys):
+    write_run(data_dir, "exp", informative=True, seed=1)
+    write_run(data_dir, "ctl", informative=False, seed=2)
+    out = run_cli(["--run-id", "exp", "--control", "ctl"], capsys).out
+    assert "Эксперимент - контроль (ctl)" in out and "Месяцев с разницей > 0" in out
+    saved = json.loads((data_dir / "runs" / "exp" / "readiness.json").read_text())
+    cmp = saved["control_comparison"]
+    assert [m["month"] for m in cmp["months"]] == MONTHS[:8] and cmp["months_total"] == 8
+    m0 = cmp["months"][0]
+    assert m0["d_gross"] == pytest.approx(m0["gross_exp"] - m0["gross_ctl"]) and 0 <= cmp["months_gross_positive"] <= 8
+    assert "2026-09" not in json.dumps(cmp)  # holdout stays out of the comparison
