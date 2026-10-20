@@ -1,9 +1,12 @@
 """Bias checks for the Phase 2 data review: ambiguous bars, weekends, exit speed, fee model, simple filters."""
-import json, glob; import pandas as pd, numpy as np
+import sys; from pathlib import Path; sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pandas as pd, numpy as np
+from common import LEGACY_RUN, iter_shards
+RUN = sys.argv[1] if len(sys.argv) > 1 else LEGACY_RUN  # run id under REPLAY_DATA_DIR
 rows=[]
-for p in glob.glob('/home/arendator/trading-bot-data/replay/runs/replay-2026-01-01-2026-10-18-full/shards/*/*.jsonl'):
-    for line in open(p):
-        d=json.loads(line); lab=d.get('label')
+for d in iter_shards(RUN):
+    if True:
+        lab=d.get('label'); ci=d['card_inputs']
         if not lab: continue
         ci=d['card_inputs']
         rows.append(dict(sym=d['symbol'],dir=d['direction'],ts=d['signal_ts'],r=lab['r_multiple'],fees=lab['fees_r'],amb=lab['ambiguous_bar'],mfe=lab['mfe_r'],bars=lab['bars_to_outcome'],outcome=lab['outcome'],sl_pct=abs(d['entry_price']-d['stop_loss'])/d['entry_price']*100,atr_pct=ci.get('atr_pct')))

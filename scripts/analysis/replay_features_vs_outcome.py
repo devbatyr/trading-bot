@@ -2,11 +2,14 @@
 Reads replay shards (card_inputs + label) and prints gross/net R, reach-1R rate and positive share by feature.
 Run with the signal-generator venv: python -I scripts/analysis/replay_features_vs_outcome.py
 """
-import json, glob; import pandas as pd, numpy as np
+import sys; from pathlib import Path; sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pandas as pd, numpy as np
+from common import LEGACY_RUN, iter_shards
+RUN = sys.argv[1] if len(sys.argv) > 1 else LEGACY_RUN  # run id under REPLAY_DATA_DIR
 rows=[]
-for p in glob.glob('/home/arendator/trading-bot-data/replay/runs/replay-2026-01-01-2026-10-18-full/shards/*/*.jsonl'):
-    for line in open(p):
-        d=json.loads(line); ci=d['card_inputs']; lab=d.get('label')
+for d in iter_shards(RUN):
+    if True:
+        lab=d.get('label'); ci=d['card_inputs']
         if not lab: continue
         rows.append(dict(sym=d['symbol'],dir=d['direction'],ts=d['signal_ts'],conf=d['confidence'],tscore=d.get('technical_score'),
             r=lab['r_multiple'],fees=lab.get('fees_r'),mfe=lab['mfe_r'],outcome=lab['outcome'],amb=lab.get('ambiguous_bar'),

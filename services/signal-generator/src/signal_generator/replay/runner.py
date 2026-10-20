@@ -130,6 +130,11 @@ def run_replay(
     run_id = run_id or default_run_id(date_from, date_to, version, settings.scanner.experiment_id)
     run_dir = Path(data_dir).expanduser() / "runs" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
+    if not (run_dir / "meta.json").exists():  # what readiness.py / the experiments journal need without a database
+        _write_atomic(run_dir / "meta.json", json.dumps({
+            "run_id": run_id, "code_version": version, "date_from": str(date_from), "date_to": str(date_to),
+            "settings": settings.to_dict(),
+        }, indent=1, sort_keys=True))
 
     bv = BinanceVision(data_dir)
     try:
