@@ -53,3 +53,8 @@ def test_jsonl_export_checks_tp_hit_with_zero_mfe(tmp_path):
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     mod = load()
     assert mod.check(mod.jsonl_rows(str(path)))["counts"]["tp_hit_zero_mfe"] == 1 and mod.main(["--jsonl", str(path)]) == 1
+
+
+def test_levels_on_a_fine_tick_grid_are_not_flagged_as_distorted(tmp_path, monkeypatch, capsys):
+    make_run(tmp_path, monkeypatch, [shard_row("DOGSUSDT", 4.468e-05, 4.431e-05, 4.543e-05)])   # more than 6 decimals: not rounded to 6 places
+    assert load().main(["--run-id", "r"]) == 0 and "short_distance=0" in capsys.readouterr().out

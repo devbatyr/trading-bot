@@ -48,7 +48,7 @@ def snap_levels(direction: str, entry: float, stop_loss: float, take_profit: flo
 # ---- data sanity (scripts/analysis/price_sanity.py, dataset_export --manifest) ------------------------------------------
 TP_HIT_ZERO_MFE = "tp_hit_zero_mfe"            # target "taken" without any move in favour: levels collapsed
 LEVEL_EQUALS_ENTRY = "level_equals_entry"      # stop or target equal to the entry
-SHORT_DISTANCE = "short_distance"              # price < 0.01 and stop/target closer than 1e-4: 6-decimal rounding distorted it > 0.5 %
+SHORT_DISTANCE = "short_distance"              # price < 0.01, stop/target closer than 1e-4 and all levels on the 6-decimal grid: the old rounding distorted it up to > 0.5 %
 
 
 def sanity_flags(entry: Optional[float], stop_loss: Optional[float], take_profit: Optional[float], outcome: Optional[str] = None,
@@ -59,6 +59,8 @@ def sanity_flags(entry: Optional[float], stop_loss: Optional[float], take_profit
         flags.append(TP_HIT_ZERO_MFE)
     if entry is not None and (stop_loss == entry or take_profit == entry):
         flags.append(LEVEL_EQUALS_ENTRY)
-    if entry is not None and entry < 0.01 and any(v is not None and abs(v - entry) < 100e-6 for v in (stop_loss, take_profit)):
+    levels = (entry, stop_loss, take_profit)
+    if (entry is not None and entry < 0.01 and any(v is not None and abs(v - entry) < 100e-6 for v in levels[1:])
+            and all(v is None or round(v, 6) == v for v in levels)):  # levels with more decimals were not rounded to 6 places
         flags.append(SHORT_DISTANCE)
     return flags
