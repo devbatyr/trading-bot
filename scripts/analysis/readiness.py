@@ -28,8 +28,8 @@ EXTRA_SLIPPAGE = 0.0003  # 0.03 % of notional on every taker fill, on top of wha
 SEED = 0
 AUC_THRESHOLD = 0.56
 MIN_CARDS_PER_TEST_MONTH = 300
-TRAIN_MONTHS = ("2026-01", "2026-06")  # inclusive
-TEST_MONTHS = ("2026-07", "2026-08")
+TRAIN_MONTHS = ("2024-01", "2025-08")  # inclusive; defaults of the 32-month period (ROADMAP 2.2), override with --train / --test
+TEST_MONTHS = ("2025-09", "2026-08")
 
 NUMERIC = ["adx", "rsi", "macd_hist", "macd_hist_prev", "stoch_rsi", "atr_pct", "atr_percentile", "volume_ratio", "funding_rate",
            "oi_change_4h_pct", "liq_short_share_pct", "btc_corr", "technical_score", "risk_reward"]
@@ -124,6 +124,21 @@ def monthly_table(df: pd.DataFrame) -> list[dict]:
     return out
 
 
+def month_stats(values) -> dict:
+    """Months as blocks: mean of the monthly values, their standard deviation (ddof=1), N and t = mean / (sd / sqrt(N)).
+    t is None when it is undefined (N < 2 or zero spread)."""
+    v = np.array([x for x in values if x is not None and not np.isnan(x)], dtype=float)
+    n = int(len(v))
+    if n == 0:
+        return {"n": 0, "mean": None, "sd": None, "t": None}
+    mean = float(v.mean())
+    sd = float(v.std(ddof=1)) if n > 1 else None
+    if sd is not None and sd < 1e-12:  # float noise of identical values
+        sd = 0.0
+    t = mean / (sd / np.sqrt(n)) if sd else None
+    return {"n": n, "mean": mean, "sd": sd, "t": None if t is None else float(t)}
+
+
 def economics(table: list[dict], df: pd.DataFrame) -> dict:
     months = [m for m in table if not m["holdout"]]
     filled = df[(df["outcome"] != "unfilled") & ~df["month"].isin(HOLDOUT_MONTHS)]
@@ -134,6 +149,7 @@ def economics(table: list[dict], df: pd.DataFrame) -> dict:
         "mean_net_r": float(filled["net_r"].mean()) if len(filled) else None,
         "mean_net_r_slip": float(filled["net_r_slip"].mean()) if filled["net_r_slip"].notna().any() else None,
         "mean_gross_r": float(filled["r"].mean()) if len(filled) else None,
+        "blocks_gross": month_stats([m["gross_r"] for m in months]), "blocks_net_slip": month_stats(slip),
         "n": int(len(filled)), "share_pos": float((filled["r"] > 0).mean()) if len(filled) else None,
         "share_reach_1r": float(filled["reach_1r"].dropna().astype(bool).mean()) if filled["reach_1r"].notna().any() else None,
     }
@@ -154,8 +170,14 @@ def control_comparison(df: pd.DataFrame, control: pd.DataFrame) -> dict:
         "months": rows,
         "total": {"gross_exp": total(df, "r"), "gross_ctl": total(control, "r"),
                   "net_slip_exp": total(df, "net_r_slip"), "net_slip_ctl": total(control, "net_r_slip")},
+        "blocks_d_gross": month_stats(list(t["d_gross"])), "blocks_d_net_slip": month_stats(list(t["d_net_slip"])),
         "months_gross_positive": int((t["d_gross"] > 0).sum()), "months_net_slip_positive": int((t["d_net_slip"] > 0).sum()), "months_total": int(len(t)),
     }
+
+
+def print_blocks(label: str, b: dict) -> None:
+    """Months as blocks: N, mean, sd, t (|t| >= 2.0 is the ROADMAP 2.2 bar)."""
+    print(f"  {label}: N={b['n']} мес., среднее по месяцам {_num(b['mean'])}, sd {_num(b['sd'])}, t = {_num(b['t'], 2)}")
 
 
 def print_control(cmp: dict, control_id: str) -> None:
@@ -168,6 +190,8 @@ def print_control(cmp: dict, control_id: str) -> None:
     print(f"Всего: gross {_num(t['gross_exp'])} против {_num(t['gross_ctl'])} (разн. {_num(t['gross_exp'] - t['gross_ctl'])}); "
           f"net+slip {_num(t['net_slip_exp'])} против {_num(t['net_slip_ctl'])} (разн. {_num(t['net_slip_exp'] - t['net_slip_ctl'])})")
     print(f"Месяцев с разницей > 0: gross {cmp['months_gross_positive']} из {cmp['months_total']}, net+slip {cmp['months_net_slip_positive']} из {cmp['months_total']}")
+    print_blocks("Разность эксперимент - контроль, gross", cmp["blocks_d_gross"])
+    print_blocks("Разность эксперимент - контроль, net+slip", cmp["blocks_d_net_slip"])
 
 
 # ---- readiness criterion --------------------------------------------------------------------------------------------
@@ -240,12 +264,14 @@ def evaluate_models(df: pd.DataFrame, X: pd.DataFrame, train: pd.Series, test: p
     return out
 
 
-def readiness(df: pd.DataFrame, horizon_hours: float = 4.0) -> dict:
-    """The section-5 criterion on the non-holdout rows of ``df`` (needs structured features)."""
-    train_start, train_end = month_bounds(*TRAIN_MONTHS)
-    test_start, test_end = month_bounds(*TEST_MONTHS)
+def readiness(df: pd.DataFrame, horizon_hours: float = 4.0, train_months=None, test_months_range=None) -> dict:
+    """The section-5 criterion on the non-holdout rows of ``df`` (needs structured features).
+    ``train_months`` / ``test_months_range``: inclusive ("YYYY-MM", "YYYY-MM") pairs, defaults TRAIN_MONTHS / TEST_MONTHS."""
+    train_months, test_months_range = train_months or TRAIN_MONTHS, test_months_range or TEST_MONTHS
+    train_start, train_end = month_bounds(*train_months)
+    test_start, test_end = month_bounds(*test_months_range)
     train, test, dropped, embargoed = split_by_time(df, train_start, train_end, test_start, test_end, horizon_hours)
-    test_months = {m: int((test & (df["month"] == m)).sum()) for m in pd.period_range(TEST_MONTHS[0], TEST_MONTHS[1], freq="M").strftime("%Y-%m")}
+    test_months = {m: int((test & (df["month"] == m)).sum()) for m in pd.period_range(test_months_range[0], test_months_range[1], freq="M").strftime("%Y-%m")}
     res = evaluate_models(df, feature_matrix(df), train, test)
     res["test_month_counts"] = test_months
     res["months_enough_cards"] = all(n >= MIN_CARDS_PER_TEST_MONTH for n in test_months.values())
@@ -253,7 +279,7 @@ def readiness(df: pd.DataFrame, horizon_hours: float = 4.0) -> dict:
     res["train_dropped_by_embargo"] = embargoed
     res["horizon_hours"] = horizon_hours
     res["ready"] = bool(res["months_enough_cards"] and any(res.get(m, {}).get("passes") for m in ("logistic", "gboost")))
-    res["train"], res["test"] = list(TRAIN_MONTHS), list(TEST_MONTHS)
+    res["train"], res["test"] = list(train_months), list(test_months_range)
     res["reach_1r_proxy"] = bool(df["reach_1r_proxy"].any())
     return res
 
@@ -302,6 +328,8 @@ def print_report(table, eco, ready, include_holdout):
     print(f"\nЭкономика (без отложенных месяцев): месяцев net_r > 0: {eco['months_net_positive']} из {eco['months']}; "
           f"средний net_r на сделку {_num(eco['mean_net_r'])}; с проскальзыванием 0.03 %: {_num(eco['mean_net_r_slip'])} "
           f"(месяцев > 0: {eco['months_net_slip_positive'] if eco['months_net_slip_positive'] is not None else '—'})")
+    print_blocks("Месяцы как блоки, gross", eco["blocks_gross"])
+    print_blocks("Месяцы как блоки, net+slip", eco["blocks_net_slip"])
     if ready is None:
         print("\nКритерий готовности: пропущен (экспорт JSONL не содержит структурированных признаков; используйте --run-id)")
         return
@@ -329,6 +357,8 @@ def main(argv=None) -> int:
     ap.add_argument("--include-holdout", action="store_true", help="also show 2026-09 and 2026-10 (never use them for tuning)")
     ap.add_argument("--journal-id", default=None, help="id for the journal row (default: experiment id of the run)")
     ap.add_argument("--control", default=None, help="run id of the paired control (same config + direction_override random): per-month experiment - control")
+    ap.add_argument("--train", default="..".join(TRAIN_MONTHS), help="train months, inclusive, YYYY-MM..YYYY-MM (default %(default)s)")
+    ap.add_argument("--test", default="..".join(TEST_MONTHS), help="test months, inclusive, YYYY-MM..YYYY-MM (default %(default)s)")
     ap.add_argument("--hypothesis", default="—")
     ap.add_argument("--changes", default=None, help="text for the 'Изменения' column (default: fields that differ from E00)")
     args = ap.parse_args(argv)
@@ -349,7 +379,7 @@ def main(argv=None) -> int:
     eco = economics(table, shown)
     sc = (meta.get("settings") or {}).get("scanner") or {}
     horizon = float(sc.get("horizon_hours") or (meta.get("settings") or {}).get("horizon_hours") or 4)
-    ready = readiness(drop_holdout(df, False), horizon) if args.run_id else None
+    ready = readiness(drop_holdout(df, False), horizon, tuple(args.train.split("..")), tuple(args.test.split(".."))) if args.run_id else None
 
     print_report(table, eco, ready, args.include_holdout)
     comparison = None

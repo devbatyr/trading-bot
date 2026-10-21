@@ -43,6 +43,13 @@ def write_run(root, run_id, informative, per_month=360, seed=1):
     (root / "runs" / run_id / "meta.json").write_text(json.dumps({"run_id": run_id, "code_version": "abc", "settings": {"scanner": {"min_atr_pct": 0.5}}}))
 
 
+@pytest.fixture(autouse=True)
+def short_period(monkeypatch):
+    """The synthetic runs span 2026-01..10: use the 8-month split of the first experiments instead of the 32-month defaults."""
+    monkeypatch.setattr(readiness, "TRAIN_MONTHS", ("2026-01", "2026-06"))
+    monkeypatch.setattr(readiness, "TEST_MONTHS", ("2026-07", "2026-08"))
+
+
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("REPLAY_DATA_DIR", str(tmp_path))
@@ -161,3 +168,46 @@ def test_control_comparison_table_and_positive_month_count(data_dir, capsys):
     m0 = cmp["months"][0]
     assert m0["d_gross"] == pytest.approx(m0["gross_exp"] - m0["gross_ctl"]) and 0 <= cmp["months_gross_positive"] <= 8
     assert "2026-09" not in json.dumps(cmp)  # holdout stays out of the comparison
+
+
+def test_month_stats_t_statistic_matches_the_formula():
+    st = readiness.month_stats([0.1, 0.2, 0.3, 0.4])
+    assert st["n"] == 4 and st["mean"] == pytest.approx(0.25)
+    sd = np.std([0.1, 0.2, 0.3, 0.4], ddof=1)
+    assert st["sd"] == pytest.approx(sd) and st["t"] == pytest.approx(0.25 / (sd / 2))
+
+
+def test_month_stats_edge_cases():
+    assert readiness.month_stats([]) == {"n": 0, "mean": None, "sd": None, "t": None}
+    one = readiness.month_stats([0.3])
+    assert one["n"] == 1 and one["mean"] == 0.3 and one["sd"] is None and one["t"] is None
+    flat = readiness.month_stats([0.2, 0.2, 0.2])
+    assert flat["sd"] == 0 and flat["t"] is None                              # zero spread: t undefined, not infinite
+    assert readiness.month_stats([None, float("nan"), 1.0, 3.0])["n"] == 2   # missing months are not blocks
+    assert readiness.month_stats([-0.1, -0.2, -0.3])["t"] < 0
+
+
+def test_blocks_are_in_the_report_and_json(data_dir, capsys):
+    write_run(data_dir, "exp", informative=True, seed=1)
+    write_run(data_dir, "ctl", informative=False, seed=2)
+    out = run_cli(["--run-id", "exp", "--control", "ctl"], capsys).out
+    assert "Месяцы как блоки, net+slip: N=8" in out and "Разность эксперимент - контроль, gross: N=8" in out and "t = " in out
+    saved = json.loads((data_dir / "runs" / "exp" / "readiness.json").read_text())
+    nets = [m["net_r_slip"] for m in saved["monthly"] if not m["holdout"]]
+    assert saved["economics"]["blocks_net_slip"]["mean"] == pytest.approx(np.mean(nets)) and saved["economics"]["blocks_net_slip"]["n"] == 8
+    d = [m["d_net_slip"] for m in saved["control_comparison"]["months"]]
+    b = saved["control_comparison"]["blocks_d_net_slip"]
+    assert b["n"] == 8 and b["t"] == pytest.approx(np.mean(d) / (np.std(d, ddof=1) / np.sqrt(8)))
+
+
+def test_train_and_test_months_are_configurable(data_dir, capsys):
+    write_run(data_dir, "exp", informative=True, seed=1)
+    run_cli(["--run-id", "exp", "--train", "2026-01..2026-04", "--test", "2026-05..2026-08"], capsys)
+    ready = json.loads((data_dir / "runs" / "exp" / "readiness.json").read_text())["readiness"]
+    assert ready["train"] == ["2026-01", "2026-04"] and ready["test"] == ["2026-05", "2026-08"] and list(ready["test_month_counts"]) == ["2026-05", "2026-06", "2026-07", "2026-08"]
+
+
+def test_default_split_is_the_32_month_one():
+    importlib_reload = __import__("importlib").reload
+    importlib_reload(readiness)
+    assert readiness.TRAIN_MONTHS == ("2024-01", "2025-08") and readiness.TEST_MONTHS == ("2025-09", "2026-08")
