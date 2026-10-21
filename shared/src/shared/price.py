@@ -43,3 +43,22 @@ def snap_levels(direction: str, entry: float, stop_loss: float, take_profit: flo
     if tick and tick > 0 and abs(entry - stop_loss) < MIN_STOP_TICKS * tick * (1 - 1e-9):
         return None
     return entry, stop_loss, take_profit
+
+
+# ---- data sanity (scripts/analysis/price_sanity.py, dataset_export --manifest) ------------------------------------------
+TP_HIT_ZERO_MFE = "tp_hit_zero_mfe"            # target "taken" without any move in favour: levels collapsed
+LEVEL_EQUALS_ENTRY = "level_equals_entry"      # stop or target equal to the entry
+SHORT_DISTANCE = "short_distance"              # price < 0.01 and stop/target closer than 1e-4: 6-decimal rounding distorted it > 0.5 %
+
+
+def sanity_flags(entry: Optional[float], stop_loss: Optional[float], take_profit: Optional[float], outcome: Optional[str] = None,
+                 mfe_r: Optional[float] = None) -> list[str]:
+    """Which broken-geometry categories a labelled row falls into (levels may be None for exports without them)."""
+    flags = []
+    if outcome == "tp_hit" and mfe_r is not None and mfe_r == 0:
+        flags.append(TP_HIT_ZERO_MFE)
+    if entry is not None and (stop_loss == entry or take_profit == entry):
+        flags.append(LEVEL_EQUALS_ENTRY)
+    if entry is not None and entry < 0.01 and any(v is not None and abs(v - entry) < 100e-6 for v in (stop_loss, take_profit)):
+        flags.append(SHORT_DISTANCE)
+    return flags

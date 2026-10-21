@@ -168,3 +168,22 @@ def test_control_runs_with_direction_override_are_never_exported(db):
     with pytest.raises(ValueError):
         rows("replay", run_id="ctl")
     assert all(r["id"].startswith("replay:r1:") for r in rows("replay"))  # "newest run" skips the control run
+
+
+def test_rows_with_stop_or_target_equal_to_entry_are_not_exported_and_manifest_counts_them(db, tmp_path):
+    from api_gateway.dataset_export import main
+    from shared.models import ReplayCandidate, ReplayRun
+
+    seed(db)
+    with db() as s:
+        s.add(ReplayRun(run_id="cheap", status="done", date_from=datetime(2026, 1, 1), date_to=datetime(2026, 1, 3)))
+        base = dict(run_id="cheap", direction="long", signal_ts=datetime(2026, 1, 2, 7), risk_reward_ratio=2.0, confidence=80.0, technical_score=70.0,
+                    card_schema_version="card_v1", card_inputs={}, card_text="x", fees_r=0.1, taker_notional_r=50.0, bars_to_outcome=2, horizon_hours=4)
+        s.add(ReplayCandidate(n=1, symbol="DOGSUSDT", entry_price=4.5e-5, stop_loss=4.4e-5, take_profit=4.5e-5, outcome="tp_hit", r_multiple=0.0, mfe_r=0.0, mae_r=-0.4, **base))
+        s.add(ReplayCandidate(n=2, symbol="DOGSUSDT", entry_price=4.5e-5, stop_loss=4.4e-5, take_profit=4.6e-5, outcome="tp_hit", r_multiple=0.0, mfe_r=0.0, mae_r=-0.4, **base))
+        s.add(ReplayCandidate(n=3, symbol="SOLUSDT", entry_price=150.0, stop_loss=147.0, take_profit=156.0, outcome="sl_hit", r_multiple=-1.0, mfe_r=0.2, mae_r=-1.0, **base))
+    assert [r["id"] for r in rows("replay", run_id="cheap")] == ["replay:cheap:2", "replay:cheap:3"]
+    out = tmp_path / "d.jsonl"
+    assert main(["--out", str(out), "--source", "replay", "--run-id", "cheap", "--manifest"]) == 0
+    manifest = json.loads((tmp_path / "d.jsonl.manifest.json").read_text())
+    assert manifest["rows"] == 2 and manifest["price_sanity"] == {"excluded_level_equals_entry": 1, "tp_hit_zero_mfe": 1, "short_distance": 1}

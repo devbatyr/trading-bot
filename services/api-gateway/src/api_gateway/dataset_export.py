@@ -19,6 +19,7 @@ from typing import Iterator, Optional
 
 from shared.cards.card_v1 import SCHEMA_VERSION, news_for_card
 from shared.database import get_db
+from shared.price import LEVEL_EQUALS_ENTRY, sanity_flags
 from shared.models import ReplayCandidate, ReplayRun, SignalOutcome, TradeSignal
 
 REACH_1R_INSTRUCTIONS = "Дойдёт ли цена до +1R (один размер стопа в сторону прибыли) раньше, чем до stop-loss, в течение горизонта сигнала?"
@@ -89,7 +90,17 @@ def _window(date_from: Optional[date], date_to: Optional[date]) -> tuple[Optiona
     return lo, hi
 
 
-def live_rows(db, date_from: Optional[date], date_to: Optional[date]) -> Iterator[tuple[datetime, str, dict]]:
+def _sane(stats: Optional[Counter], entry, stop_loss, take_profit, outcome, mfe_r) -> bool:
+    """False for a row whose stop or target equals the entry (broken geometry: never exported). Other categories are only counted."""
+    flags = sanity_flags(entry, stop_loss, take_profit, outcome, mfe_r)
+    excluded = LEVEL_EQUALS_ENTRY in flags
+    if stats is not None:
+        for flag in ([LEVEL_EQUALS_ENTRY] if excluded else flags):  # an excluded row is counted once, under its own category
+            stats["excluded_" + flag if excluded else flag] += 1
+    return not excluded
+
+
+def live_rows(db, date_from: Optional[date], date_to: Optional[date], stats: Optional[Counter] = None) -> Iterator[tuple[datetime, str, dict]]:
     lo, hi = _window(date_from, date_to)
     q = (
         db.query(TradeSignal, SignalOutcome)
@@ -105,6 +116,8 @@ def live_rows(db, date_from: Optional[date], date_to: Optional[date]) -> Iterato
     if hi:
         q = q.filter(TradeSignal.signal_ts < hi)
     for sig, out in q.order_by(TradeSignal.signal_ts, TradeSignal.id).yield_per(500):
+        if not _sane(stats, sig.entry_price, sig.stop_loss, sig.take_profit, out.outcome, out.mfe_r):
+            continue
         news, _ = news_for_card(sig.news_snapshot)
         decision = {
             "source": sig.selector_model_version or "none",
@@ -125,7 +138,7 @@ def _is_control(run) -> bool:
     return bool(params.get("control_run") or (params.get("scanner") or {}).get("direction_override"))
 
 
-def replay_rows(db, date_from: Optional[date], date_to: Optional[date], run_id: Optional[str]) -> Iterator[tuple[datetime, str, dict]]:
+def replay_rows(db, date_from: Optional[date], date_to: Optional[date], run_id: Optional[str], stats: Optional[Counter] = None) -> Iterator[tuple[datetime, str, dict]]:
     lo, hi = _window(date_from, date_to)
     if run_id is None:  # newest finished run that is not a control run
         runs = db.query(ReplayRun).filter(ReplayRun.status == "done").order_by(ReplayRun.started_at.desc()).all()
@@ -144,6 +157,8 @@ def replay_rows(db, date_from: Optional[date], date_to: Optional[date], run_id: 
     if hi:
         q = q.filter(ReplayCandidate.signal_ts < hi)
     for c in q.order_by(ReplayCandidate.signal_ts, ReplayCandidate.symbol).yield_per(500):
+        if not _sane(stats, c.entry_price, c.stop_loss, c.take_profit, c.outcome, c.mfe_r):
+            continue
         # No decision rule exists before phase 3: say so explicitly (contract deviation, see docs/training/card-v1-notes.md)
         decision = {"source": "none", "confidence": c.confidence, "approved": None, "reason": "no_rule_yet"}
         yield c.signal_ts, f"replay:{c.run_id}:{c.n}", build_row(
@@ -159,6 +174,7 @@ def iter_export(
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
     run_id: Optional[str] = None,
+    stats: Optional[Counter] = None,
 ) -> Iterator[str]:
     """JSONL lines, ordered by signal_ts (ties: live before replay, then id)."""
     if source not in ("live", "replay", "all"):
@@ -166,9 +182,9 @@ def iter_export(
     with get_db() as db:
         streams = []
         if source in ("live", "all"):
-            streams.append(live_rows(db, date_from, date_to))
+            streams.append(live_rows(db, date_from, date_to, stats))
         if source in ("replay", "all"):
-            streams.append(replay_rows(db, date_from, date_to, run_id))
+            streams.append(replay_rows(db, date_from, date_to, run_id, stats))
         for _ts, _id, row in heapq.merge(*streams, key=lambda t: (t[0], t[1])):
             yield json.dumps(row, ensure_ascii=False) + "\n"
 
@@ -187,9 +203,10 @@ def main(argv=None) -> int:
     by_source: Counter = Counter()
     by_outcome: Counter = Counter()
     by_reach: Counter = Counter()
+    sanity: Counter = Counter()
     first_ts = last_ts = None
     with open(args.out, "w", encoding="utf-8", newline="\n") as f:
-        for line in iter_export(args.source, args.date_from, args.date_to, args.run_id):
+        for line in iter_export(args.source, args.date_from, args.date_to, args.run_id, sanity):
             f.write(line)
             sha.update(line.encode("utf-8"))
             row = json.loads(line)
@@ -205,6 +222,7 @@ def main(argv=None) -> int:
             "rows": n,
             "rows_by_source": dict(by_source),
             "rows_by_source_outcome": dict(by_outcome),
+            "price_sanity": {k: sanity.get(k, 0) for k in ("excluded_level_equals_entry", "tp_hit_zero_mfe", "short_distance")},
             "reach_1r": {k: by_reach.get(k, 0) for k in ("true", "false", "null")},
             "requested": {"from": str(args.date_from) if args.date_from else None, "to": str(args.date_to) if args.date_to else None,
                           "source": args.source},
