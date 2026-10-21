@@ -2,6 +2,7 @@
 
 import asyncio
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -57,6 +58,7 @@ class MarketScanner:
             raise ValueError("direction_override is a replay-only control and must not be used by live services")
         self._tick_sizes: Optional[dict[str, float]] = None
         self._tick_sizes_at: Optional[datetime] = None
+        self.rejects: Counter = Counter()  # signals dropped by a guard (price_guard: degenerate levels on the tick grid)
 
     async def close(self) -> None:
         """Close async exchange client connection."""
@@ -203,6 +205,7 @@ class MarketScanner:
                 df_btc_base=df_btc_base,
                 df_btc_htf=df_btc_htf,
                 tick_size=await self._get_tick_size(symbol),
+                rejects=self.rejects,
                 dry_run=self.config.dry_run,
                 min_confidence=self.service_config.min_confidence,
                 min_confluence=self.service_config.min_confluence,
@@ -336,6 +339,8 @@ class MarketScanner:
         except Exception:
             pass
 
+        if self.rejects:
+            logger.info("Signals dropped by guards (cumulative)", **dict(self.rejects))
         logger.info(
             "Market scan completed",
             duration_seconds=round(duration, 2),

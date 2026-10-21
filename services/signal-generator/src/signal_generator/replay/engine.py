@@ -7,6 +7,7 @@ no sentiment: they are not archived) and the outcome is labelled with ``shared.l
 """
 
 import hashlib
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Iterator, Optional
@@ -16,6 +17,7 @@ import pandas as pd
 
 from shared.cards.card_v1 import SCHEMA_VERSION, render_card
 from shared.labeling import label_outcome
+from shared.price import snap_levels
 from shared.scanner_config import TIMEFRAME_MS, ScannerConfig
 from shared.session_mode import get_auto_mode
 
@@ -113,11 +115,13 @@ class ReplayState:
 
     active_until: Optional[datetime] = None  # no new signal before this: the previous one is still open
     last_signal_ts: Optional[datetime] = None  # for the one-signal-per-day rule
+    rejects: Optional[dict] = None  # cumulative guard counts of the symbol (price_guard: levels degenerate on the tick grid)
 
     def to_dict(self) -> dict:
         return {
             "active_until": self.active_until.isoformat() if self.active_until else None,
             "last_signal_ts": self.last_signal_ts.isoformat() if self.last_signal_ts else None,
+            "rejects": dict(self.rejects or {}),
         }
 
     @classmethod
@@ -125,7 +129,7 @@ class ReplayState:
         def parse(v):
             return datetime.fromisoformat(v) if v else None
 
-        return cls(parse(data.get("active_until")), parse(data.get("last_signal_ts")))
+        return cls(parse(data.get("active_until")), parse(data.get("last_signal_ts")), dict(data.get("rejects") or {}))
 
 
 def random_direction(seed: int, symbol: str, signal_ts: datetime) -> str:
@@ -134,7 +138,7 @@ def random_direction(seed: int, symbol: str, signal_ts: datetime) -> str:
     return "long" if hashlib.sha256(key.encode()).digest()[0] & 1 == 0 else "short"
 
 
-def apply_direction_override(result, cfg: ScannerConfig, symbol: str, as_of: datetime, df_1d=None):
+def apply_direction_override(result, cfg: ScannerConfig, symbol: str, as_of: datetime, df_1d=None, tick_size: Optional[float] = None):
     """E05 control: keep the signal point, entry, stop and target distances; the direction is a coin flip and the levels are
     mirrored around the entry (same distances, same R:R). The card keeps the scanner's other fields (replay-only, never exported)."""
     if cfg.direction_override is None:
@@ -148,7 +152,10 @@ def apply_direction_override(result, cfg: ScannerConfig, symbol: str, as_of: dat
     if direction == result.direction:
         return result
     entry = result.entry_price
-    sl, tp = round(2 * entry - result.stop_loss, 6), round(2 * entry - result.take_profit, 6)
+    levels = snap_levels(direction, entry, 2 * entry - result.stop_loss, 2 * entry - result.take_profit, tick_size)
+    if levels is None:
+        return None
+    _, sl, tp = levels
     card = replace(result.card_inputs, direction=direction, stop_loss=sl, take_profit=tp) if result.card_inputs else None
     return replace(result, direction=direction, stop_loss=sl, take_profit=tp, card_inputs=card)
 
@@ -177,7 +184,8 @@ def replay_steps(
     (``ScannerConfig.one_signal_per_symbol_per_day``) is the same function the live scanner uses.
     """
     cfg = settings.scanner
-    state = ReplayState(state.active_until, state.last_signal_ts) if state else ReplayState()
+    state = ReplayState(state.active_until, state.last_signal_ts, dict(state.rejects or {})) if state else ReplayState()
+    rejects = Counter(state.rejects)
     out: list[dict] = []
     symbol = series.symbol
     base_tf = cfg.base_timeframe
@@ -206,6 +214,7 @@ def replay_steps(
             df_btc_base=btc.window(base_tf, as_of_ms, cfg.base_window_bars),
             df_btc_htf=btc.window(htf1, as_of_ms, cfg.btc_htf_window_bars),
             tick_size=tick_size,
+            rejects=rejects,
             dry_run=True,
             min_confidence=settings.min_confidence,
             min_confluence=settings.min_confluence,
@@ -217,7 +226,7 @@ def replay_steps(
         )
         if result is None:
             continue
-        result = apply_direction_override(result, cfg, symbol, as_of, series.window(htf2, as_of_ms, cfg.htf2_window_bars))
+        result = apply_direction_override(result, cfg, symbol, as_of, series.window(htf2, as_of_ms, cfg.htf2_window_bars), tick_size)
         if result is None:
             continue
 
@@ -253,4 +262,5 @@ def replay_steps(
             "card_text": card_text,
             "label": label.to_dict() if label else None,
         })
+    state.rejects = dict(rejects)
     return out, state

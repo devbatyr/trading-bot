@@ -9,6 +9,7 @@ from and what ``as_of`` is. Rules:
 * Market data (funding, open interest, liquidations, BTC) arrives in :class:`AnalysisContext`, as of ``as_of``.
 """
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -18,6 +19,7 @@ import pandas as pd
 import pandas_ta as ta
 
 from shared.cards.card_v1 import CONFLUENCE_TOTAL, CardInputs
+from shared.price import snap_levels
 from shared.scanner_config import BARS_PER_DAY, TIMEFRAME_MS, ScannerConfig
 from shared.session_mode import get_auto_mode
 
@@ -59,6 +61,7 @@ class AnalysisContext:
     df_btc_base: Optional[pd.DataFrame] = None  # BTC candles of the base timeframe (correlation, base trend)
     df_btc_htf: Optional[pd.DataFrame] = None  # BTC candles of the first higher timeframe (macro trend)
     tick_size: Optional[float] = None
+    rejects: Optional[Counter] = None  # optional sink for "signal dropped by a guard" counts (scanner log, replay statistics)
     dry_run: bool = True  # enables the wick-based liquidation estimate when no liquidation data exists
     min_confidence: float = field(default_factory=lambda: service_config.min_confidence)
     min_confluence: int = field(default_factory=lambda: service_config.min_confluence)
@@ -481,6 +484,14 @@ def analyze_frame(
             atr_series = ta.atr(frame_1h["high"], frame_1h["low"], frame_1h["close"], length=14)
             alt_atr = float(atr_series.iloc[-1]) if atr_series is not None and not pd.isna(atr_series.iloc[-1]) else None
     entry, sl, tp, rr_ratio = calculate_adaptive_risk_levels(df, direction, vol_metrics, structure_res.order_block, config, alt_atr)
+    levels = snap_levels(direction, entry, sl, tp, ctx.tick_size)  # tick grid, never a fixed number of decimals
+    if levels is None:
+        if ctx.rejects is not None:
+            ctx.rejects["price_guard"] += 1
+        return None
+    if levels != (entry, sl, tp):
+        entry, sl, tp = levels
+        rr_ratio = abs(tp - entry) / abs(entry - sl)
 
     reasoning_parts = [
         f"{dir_res.summary}",
@@ -525,9 +536,9 @@ def analyze_frame(
         symbol=symbol,
         direction=direction,
         confidence=round(confidence, 1),
-        entry_price=round(entry, 6),
-        stop_loss=round(sl, 6),
-        take_profit=round(tp, 6),
+        entry_price=entry,
+        stop_loss=sl,
+        take_profit=tp,
         risk_reward_ratio=round(rr_ratio, 2),
         technical_score=round(scoring_res.total_score, 1),
         reasoning=reasoning,

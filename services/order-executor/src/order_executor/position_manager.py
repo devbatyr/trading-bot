@@ -26,6 +26,7 @@ from shared.timeutil import to_naive_utc
 from shared.config import get_config
 from shared.database import get_db
 from shared.logger import get_logger
+from shared.price import snap_price
 from shared.models import (
     ExecutedTrade,
     TradeStatus,
@@ -53,10 +54,27 @@ class SmartPositionManager:
         self.exchange = exchange or BinanceFuturesClient()
         self.config = get_config()
         self.policy = policy or live_default_policy()
+        self._tick_sizes: Optional[dict[str, float]] = None
         if len(self.policy.partials) > 2:
             raise ValueError("the live manager tracks at most two partial take-profits (tp1_hit / tp2_hit columns)")
         if self.policy.entry_mode != "market":
             raise NotImplementedError("the live executor places market entries only")
+
+    def tick_size(self, symbol: str) -> Optional[float]:
+        """Price tick size from exchange info (cached); None when unavailable: levels are then not rounded."""
+        if self._tick_sizes is None:
+            try:
+                info = self.exchange.get_exchange_info()
+                self._tick_sizes = {
+                    s["symbol"]: float(f["tickSize"])
+                    for s in info.get("symbols", [])
+                    for f in s.get("filters", [])
+                    if f.get("filterType") == "PRICE_FILTER"
+                }
+            except Exception as e:
+                logger.warning("Could not load tick sizes; trailing stop is not rounded", error=str(e))
+                return None  # retried on the next call
+        return self._tick_sizes.get(symbol)
 
     def get_symbol_atr(self, symbol: str) -> float:
         """Fetch 15m ATR(14) for dynamic trailing distance calculation."""
@@ -199,7 +217,7 @@ class SmartPositionManager:
                     if self.policy.trailing_enabled and (trade.trailing_stop_active or (rr_achieved >= self.policy.trail_activation_r)):
                         trail_distance = self.policy.trail_atr_mult * atr_14
                         if is_long:
-                            candidate_trail = round(trade.highest_price - trail_distance, 4)
+                            candidate_trail = snap_price(trade.highest_price - trail_distance, self.tick_size(trade.symbol), "down")
                             if candidate_trail > (trade.stop_loss_price or 0.0):
                                 trade.stop_loss_price = candidate_trail
                                 trade.trailing_stop_price = candidate_trail
@@ -211,7 +229,7 @@ class SmartPositionManager:
                                     new_stop=candidate_trail,
                                 )
                         else:
-                            candidate_trail = round(trade.lowest_price + trail_distance, 4)
+                            candidate_trail = snap_price(trade.lowest_price + trail_distance, self.tick_size(trade.symbol), "up")
                             if trade.stop_loss_price is None or candidate_trail < trade.stop_loss_price:
                                 trade.stop_loss_price = candidate_trail
                                 trade.trailing_stop_price = candidate_trail

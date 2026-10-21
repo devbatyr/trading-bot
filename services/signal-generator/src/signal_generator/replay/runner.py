@@ -100,7 +100,7 @@ def process_symbol(task: dict) -> dict:
         _write_atomic(state, json.dumps(carry.to_dict()))
         _write_atomic(shard, "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
         total += len(rows)
-    return {"symbol": symbol, "candidates": total}
+    return {"symbol": symbol, "candidates": total, "rejects": dict(carry.rejects or {})}
 
 
 def default_run_id(date_from: date, date_to: date, version: str, experiment_id: str = "E00") -> str:
@@ -178,6 +178,7 @@ def run_replay(
         for s, ms in sorted(per_symbol.items())
     ]
     done = 0
+    rejects: dict[str, int] = {}
     try:
         ctx = multiprocessing.get_context("spawn")
         with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as pool:
@@ -185,18 +186,35 @@ def run_replay(
             for fut in as_completed(futures):
                 res = fut.result()
                 done += 1
+                for k, v in res["rejects"].items():
+                    rejects[k] = rejects.get(k, 0) + v
                 logger.info("Symbol replayed", symbol=res["symbol"], candidates=res["candidates"], done=done, total=len(tasks))
                 with get_db() as db:
                     db.merge(ReplayProgress(run_id=run_id, symbol=res["symbol"], last_as_of=_utc(date_to, 23, 45).replace(tzinfo=None),
                                             done=True, candidates=res["candidates"]))
                     db.query(ReplayRun).filter(ReplayRun.run_id == run_id).update({"symbols_done": done})
         count = finalize(run_id, run_dir)
+        _write_stats(run_dir, data_dir, per_symbol, rejects, count)
     except Exception as e:
         with get_db() as db:
             db.query(ReplayRun).filter(ReplayRun.run_id == run_id).update({"status": "failed", "error": str(e)[:1000]})
         raise
     logger.info("Replay finished", run_id=run_id, candidates=count)
     return run_id
+
+
+def _write_stats(run_dir: Path, data_dir: str, per_symbol: dict, rejects: dict, candidates: int) -> None:
+    """stats.json: guard counts and symbols without a tick size (their levels are not rounded at all)."""
+    bv = BinanceVision(data_dir)
+    try:
+        ticks = bv.tick_sizes()
+    finally:
+        bv.close()
+    unknown = sorted(s for s in per_symbol if s not in ticks)
+    _write_atomic(run_dir / "stats.json", json.dumps({
+        "candidates": candidates, "rejects": rejects, "symbols_without_tick_size": unknown,
+    }, indent=1, sort_keys=True))
+    logger.info("Replay guards", rejects=rejects, symbols_without_tick_size=len(unknown))
 
 
 def finalize(run_id: str, run_dir: Path, batch: int = 1000) -> int:
