@@ -1,312 +1,128 @@
-# Binance Trading Platform
+# Crypto Futures Trading Research Platform
 
-Высоконадежная микросервисная платформа для алгоритмической торговли на Binance Futures (USDT-M) с полностью автоматическим выбором сигналов (без участия человека в решениях), умным управлением позициями и полным стеком мониторинга Prometheus + Grafana.
+An event-driven platform for algorithmic trading on Binance Futures (USDT-M), built to answer one question first: does the strategy have a measurable edge?
 
----
+> **TL;DR**
+> - **What:** 8 Python microservices on k3s (scanner, news filter, selector, executor, outcome tracker, API, Telegram, market data), RabbitMQ, PostgreSQL, Redis, Prometheus + Grafana.
+> - **How:** a replay engine runs the live scanner code over historical data. Each experiment has a hypothesis written before the run, a random-direction control and a fixed readiness criterion.
+> - **Result:** no statistical edge. Fees ate **0.23 R per trade** and signal `confidence` did not predict outcomes. Over 32 months the main setup averaged **−0.007 R per trade** after fees and slippage, which is zero within noise. The project stopped before risking real capital.
 
-## Архитектура системы
+*Research project. Not financial advice. Real trading (`DRY_RUN=false`) was never turned on.*
 
-```
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                           K3s Cluster                                                  │
-│                                                                                                        │
-│  ┌──────────────┐     ┌──────────────┐      ┌────────────────────────────────────────────────────────┐ │
-│  │  api-gateway │     │ telegram-bot │      │                    signal-generator                    │ │
-│  │  (REST API / │     │(уведомления, │      │        ┌──────────────────┐   ┌──────────────┐         │ │
-│  │   Backtest)  │     │ /pause /close│      │        │ Multi-Scoring TA │   │ Auto-Calibr. │         │ │
-│  └──────┬───────┘     └──────▲───────┘      │        └──────────────────┘   │ (по исходам) │         │ │
-│         │                    │              │                               └──────────────┘         │ │
-│         │                    │              └───────────────────────────┬────────────────────────────┘ │
-│         │                    │                                          │ signal.raw                   │
-│         │                    │                               ┌──────────▼──────────┐                   │
-│         │                    │                               │     news-filter     │                   │
-│         │                    │                               │ (Nimble, Фаза 1)    │                   │
-│         │                    │                               └──────────┬──────────┘                   │
-│         │                    │                                          │ signal.scored                │
-│         │                    │                               ┌──────────▼──────────┐                   │
-│         │                    │                               │       selector      │                   │
-│         │                    │                               │  (заглушка: все)    │                   │
-│         │                    │                               └──────────┬──────────┘                   │
-│         │                    │                                          │ signal.selected              │
-│         │             ┌──────┴──────────────────────────────────────────▼────────┐                     │
-│         │             │                   RabbitMQ (Exchange: trading)           │◀── host:5672        │
-│         │             └──────┬───────────────────────────────┬───────────────────┘                     │
-│         │                    │                               │                                         │
-│         │             ┌──────▼──────────┐             ┌──────▼──────────┐    ┌──────────────────────┐  │
-│         │             │  order-executor │             │ signal-tracker  │    │  websocket-service   │  │
-│         │             │(Smart Pos / Risk│             │(Outcome Feedback│    │ (Real-time Binance)  │  │
-│         │             └──────┬──────────┘             └──────┬──────────┘    └──────────┬───────────┘  │
-│         │                    │ trade.executed                │                          │              │
-│         └───────────┬────────┴───────────────────────────────┴──────────────────────────┘              │
-│                     │                                                                                  │
-│                     │                     ┌───────────────────────────────────┐                        │
-│                     │                     │        Observability Stack        │                        │
-│                     │                     │  Prometheus (9090) ──► Scrapes    │                        │
-│                     │                     │  Grafana (3000) ──► 5 Dashboards  │                        │
-│                     │                     └───────────────────────────────────┘                        │
-└─────────────────────┼──────────────────────────────────────────────────────────────────────────────────┘
-                      │
-        ┌─────────────┴────────────┐
-        ▼                          ▼                          ▼
-┌───────────────┐          ┌───────────────┐          ┌───────────────────────────┐
-│  PostgreSQL   │◀ host    │     Redis     │          │   Binance Futures API     │
-│(Signals/Trades│ :5432    │(Price Cache,  │          │(REST / WebSocket Streams) │
-│ TraderActions)│          │ Watchlist,    │          └───────────────────────────┘
-└───────────────┘          │ Settings, DD) │
-                           └───────────────┘
+## Why
+
+Most retail trading bots are judged by a good-looking backtest. I wanted a pipeline that would tell me honestly if a strategy works *before* real money is at risk. The same pipeline also produces a labelled dataset for fine-tuning a decision model in a sibling project.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    BIN["Binance Futures API"] --> WS["websocket-service"]
+    WS --> REDIS[("Redis")]
+    BIN --> SG["signal-generator"]
+    SG -->|"signal.raw"| NF["news-filter"]
+    NF -->|"signal.scored"| SEL["selector"]
+    SEL -->|"signal.selected"| OE["order-executor"]
+    OE -->|"orders, DRY_RUN"| BIN
+    OE -->|"trade.executed"| ST["signal-tracker"]
+    SG --> PG[("PostgreSQL")]
+    ST --> PG
+    API["api-gateway"] --> PG
+    TG["telegram-bot"] --> API
+    API -->|"JSONL dataset"| NT["nimble-training repo"]
+    PROM["Prometheus + Grafana"] -.->|"scrape"| SG
 ```
 
-> Человек не принимает решений по сделкам (см. `ROADMAP.md`): `scanner → news-filter → selector → order-executor`.
-> Telegram — лента уведомлений и аварийные команды (`/pause`, `/resume`, `/close`). Риск-менеджер в `order-executor`
-> остаётся последним фильтром. `news-filter` спрашивает Nimble о новостях (`news_features`, флаг `news_block`; при недоступности
-> модели — `{"status":"unavailable"}` и `news_bypassed=true`), `selector` — заглушка (`selector_model_version="stub"`): выбирает всех,
-> кроме `news_block`; ранкер — Фаза 3.
+Services talk through RabbitMQ events (Pydantic schemas in `shared/`). Labelled arrows between services are RabbitMQ topics. Prometheus scrapes every service.
 
----
+- **signal-generator** – scans the top USDT perpetuals, scores technical setups, renders a feature "card" per signal. Also hosts the replay engine.
+- **news-filter** – adds news features to each signal; asks a local decision model for probabilities and falls back to a bypass if the model is down.
+- **selector** – decides which signals to trade. Currently a stub (takes all except news-blocked); designed for a trained model later.
+- **order-executor** – portfolio risk manager (position limits, correlation, drawdown kill switch) and position management.
+- **signal-tracker** – labels every signal, traded or not, with its outcome in R-multiples.
+- **api-gateway** – FastAPI REST API, backtests and the dataset export endpoint.
+- **telegram-bot** – notifications and control commands (`/pause`, `/resume`, `/close`). No human approves trades.
+- **websocket-service** – real-time Binance prices into Redis.
 
-## Микросервисы платформы
+## Research method
 
-| Сервис | Описание | Порт сервиса | Порт Prometheus |
-|--------|----------|--------------|-----------------|
-| `api-gateway` | REST API, управление сессиями, запуск бэктестов (`/stats/backtest`), прокси сигналов | `8000` | `8000` (`/metrics`) |
-| `signal-generator` | Сканер рынка (Top-30 USDT), мульти-факторный scoring, свечные паттерны, автокалибровка порогов по исходам сигналов | — | `8011` |
-| `news-filter` | Новостные признаки сигналов (`signal.raw` → `signal.scored`): типизированные вопросы к Nimble, `news_features`, `news_block`; без модели — bypass | — | `8015` |
-| `selector` | Выбор сигналов для исполнения (`signal.scored` → `signal.selected`). Пока заглушка: выбирает всех, кроме `news_block` (`decision_source=auto`, `selector_model_version=stub`) | — | `8016` |
-| `order-executor` | Умное исполнение ордеров (Partial TP 1:1/1:2, Breakeven SL, Trailing Stop ATR, Time-based exit), портфельный риск-менеджер (лимиты, корреляция, DD) | — | `8012` |
-| `signal-tracker` | Трекинг сигналов (TP/SL/Neutral), матрица исходов (True Positive, False Positive, Missed, Correct Rejection) | — | `8013` |
-| `telegram-bot` | Telegram: уведомления («Открыта сделка», итоги разметки, брифинг), аварийные `/pause` `/resume` `/close`, аналитика и графики matplotlib. Кнопок Approve/Reject нет | — | `8014` |
-| `websocket-service` | Real-time цены котировок Binance Futures через WebSocket в Redis (TTL 60s) | `8001` | — |
-| `prometheus` | Сбор и хранение метрик со всех микросервисов платформы | `9090` | — |
-| `grafana` | Дашборды мониторинга платформы (anonymous admin) | `3000` | — |
+- **Hypothesis first.** Each experiment is a JSON config (`experiments/`). The hypothesis, the expected numbers and the rejection rule go into the journal *before* the run (see the git history).
+- **One change per experiment** on top of the previous config.
+- **Replay** uses the same scanner code as live trading, with no future data. Data comes from public Binance archives. Universe: top-50 perpetuals by volume, chosen each month, including later-delisted coins.
+- **Paired control:** the same entry points with a random direction. An edge must beat the coin flip, not just be positive.
+- **Statistics by month:** months are treated as blocks, and each criterion needs t ≥ 2.0.
+- **Held-out months** (2026-09 and 2026-10) are hidden by the analysis script. They were never opened, because no config passed.
+- **Readiness criterion** before any model training: a simple model on card features reaches AUC ≥ 0.56 on a test period of at least 6 months, and its top 20% of trades have positive net R.
 
----
+| ID | One change | Result (R per trade, after fees) |
+|---|---|---|
+| E00 | Baseline: 15m, tight stop, partial take-profits | −0.281 net; fees 0.23 R; AUC 0.516 |
+| E01–E03 | Wider stop, no partials, limit entry + maker exit | Fees 0.214 → 0.032 R |
+| E04 | 1h timeframe, 24 h horizon | +0.047 net incl. slippage (8 months, 2026) |
+| E05 | Control for E04: random direction | E04 beat it in only 4 of 8 months; gains followed market direction |
+| E06 / E07 | Regime filters / 20-day trend filter | Both rejected |
+| E08 | E04 vs control over 32 months (2024-01 to 2026-08) | Net −0.007 (t = −0.40); edge over control +0.026, t = 1.44 < 2.0 |
+| E09 / E10 | Re-test E06 / E07 over 32 months | Rejected / not proven (t = −0.39 / 0.88) |
 
-## Торговые режимы (Trading Session Modes)
+Full journal (Russian, with monthly tables): [`docs/research/experiments.md`](docs/research/experiments.md).
 
-1. **ACTIVE (09:00–18:00 UTC+5, Алматы):**
-   - Сканер запускается каждые 15 минут.
-   - Кандидаты проходят `news-filter → selector → order-executor` автоматически; в Telegram приходит информационная карточка «Открыта сделка».
-   - Срок жизни сигналов (`expires_at`) ограничен концом сессии (18:00).
-2. **QUIET (18:00–09:00 + автоматический / ручной):**
-   - Сканер не публикует сигналы (новые сделки не открываются), но собирает ночные снимки рынка для утреннего брифинга.
-3. **Автоматический переход в QUIET:**
-   - При достижении дневной просадки `-3%` бот автоматически переходит в режим `QUIET` (только наблюдение).
-4. **Emergency Kill Switch:**
-   - При дневной просадке `-5%` полностью блокируется открытие новых позиций до ручного сброса.
-5. **Ручное управление режимом:**
-   - В Telegram: `/mode quiet [hours]` или `/mode active`.
-   - Через REST API: `POST /api/v1/mode {"mode": "quiet", "until": "..."}`.
+## Key design decisions
 
----
+| Decision | Why | Trade-off |
+|---|---|---|
+| Replay runs the live scanner code | Backtest and production cannot drift apart | Slower than a vectorised backtest (~1 h 15 min per 10-month run) |
+| Label every signal, not only traded ones | Unbiased training data and outcome stats | More storage and labelling work |
+| Random-direction paired control | Separates real edge from market drift | Doubles the compute for each experiment |
+| Fixed readiness gate before ML training | Training on noise gives a model that only looks good | The model project waits, possibly forever |
+| Models return probabilities, never text, in the trade path | Deterministic, testable decisions | Less "explainable" than LLM commentary |
+| One environment, `DRY_RUN` by default | Simple ops for a one-person project | No staging; safety depends on config and the risk manager |
 
-## Ключевой функционал
+## Results
 
-### 1. Умное управление позициями (Smart Position Management)
-- **Partial Take Profit:**
-  - **TP1 (50% объема):** закрывается при достижении 1:1 Risk/Reward.
-  - **Breakeven:** Stop Loss мгновенно переносится в безубыток (на цену входа) после взятия TP1.
-  - **TP2 (30% объема):** закрывается при достижении 1:2 Risk/Reward.
-  - **Runner (20% объема):** удерживается с динамическим Trailing Stop.
-- **Trailing Stop:** дистанция трейлинга составляет $1.0 \times \text{ATR}(14)$ от пика цены.
-- **Time-Based Exit:** автоматическое закрытие позиции, если за 2 часа движение цены составило менее 0.3%.
+- **Phase 2 data review** (37,576 replayed signals, 174 symbols, 10 months): average R **−0.054 before fees, −0.281 after**. Fees averaged **0.227 R** per trade because the median stop was only 0.76% of price.
+- **Confidence did not predict outcomes:** net R was between −0.083 and −0.004 in every bucket from ≤80 to >95, with no trend. A logistic regression on all card features reached **AUC 0.516**.
+- **Replay matched live:** one live day (41 signals, −0.24 R) agreed with replay.
+- **Trade economics fixed, edge not found:** fees dropped from 0.214 to 0.032 R per trade (E00b → E03). Over 32 months (27,657 trades, 340 symbols), the best config was not different from zero, and the readiness AUC stayed at 0.514–0.516 against the 0.56 bar.
+- **Data quality:** a price-rounding bug for sub-cent coins was found, measured (about 0.004 R impact on E04) and documented in the journal, not hidden.
+- 185 pytest tests (SQLite, no external services).
 
-### 2. Портфельный риск-менеджмент (Portfolio Risk Manager)
-- Не более 5 одновременно открытых позиций.
-- Экспозиция на один инструмент: не более 20% от депозита.
-- Защита от корреляции: не более 2 однонаправленных позиций по активам с высокой корреляцией.
-- Защита от серий убытков: при 3 убыточных сделках подряд рабочий размер ордера временно снижается на 50%.
-- Динамический риск: размер риска (1%, 2%, 3%) переключается в реальном времени через Telegram `/settings`.
+## Tech stack
 
-### 3. Автоматический выбор сигналов (news-filter → selector)
-Человек не принимает решений по сделкам (см. `ROADMAP.md`). Кандидат скана проходит цепочку
-`signal.raw → news-filter → signal.scored → selector → signal.selected → order-executor`, а `risk_manager` остаётся последним фильтром.
-- **news-filter** — вероятности по новостному фону от decision-модели Nimble (`news_features`, `news_block` при p(adverse_event) ≥ 0.70). Модель недоступна — bypass и позиция ×0.5. Генеративный LLM-анализ и грейды A/B/C удалены.
-- **selector** — выбор кандидатов. Пока заглушка «выбрать всех, кроме news_block»; ранкер на исходах — Фаза 3.
-- **Аварийный ручной путь:** `POST /api/v1/signals/{id}/approve|reject` работает только при `MANUAL_OVERRIDE_ENABLED=true` (иначе `403`) и пишет `decision_source="manual_override"`.
+Python 3.12 · FastAPI · RabbitMQ (aio-pika) · PostgreSQL (SQLAlchemy, Alembic) · Redis · pandas / NumPy / SciPy · Docker · k3s + Helm · Prometheus + Grafana (5 dashboards) · python-telegram-bot
 
-### 4. Встроенный движок бэктестинга (Backtest Engine)
-- Эндпоинт `POST /api/v1/stats/backtest` и Telegram-команда `/backtest [SYMBOL] [days]`.
-- Загрузка реальных 15m/1h исторических свечей Binance Futures.
-- Побарная симуляция без заглядывания в будущее (no lookahead bias).
-- Моделирование комиссий Binance (0.02% maker / 0.05% taker) и проскальзывания.
-- Расчет метрик: Win Rate, Profit Factor, Max Drawdown, Sharpe Ratio, кривая эквити (Equity Curve).
-
-### 5. Утренний брифинг (Morning Briefing v2)
-- Автоматическая рассылка в **08:30 Almaty** или по команде `/briefing`.
-- **Market Heatmap:** генерация изображения тепловой карты топ-30 монет (сетка 5×6) через headless Matplotlib.
-- Статистика ночной сессии, данные ликвидаций, спайки фандинга, CryptoPanic новости и индекс Fear & Greed.
-- Краткая рыночная сводка по данным (правила на основе 24h-тикеров, без текста от модели).
-
-### 6. Мониторинг и Observability (Prometheus + Grafana)
-- Сквозные метрики во всех микросервисах через `shared.metrics`.
-- 5 преднастроенных дашбордов в Grafana:
-  1. **Trading Performance** — PnL, Winrate, Volume, Max Drawdown, Equity.
-  2. **Signal Quality** — распределение скоринга, направление сигналов.
-  3. **System Health** — задержка сканирования, очереди RabbitMQ, пулы соединений БД, Redis.
-  4. **News Filter** — время обработки, Bypass.
-  5. **Selector** — каркас под метрики Фазы 3.
-
----
-
-## Быстрый старт
-
-### 1. Подготовка конфигурации
-
-Скопируйте пример окружения и заполните ключи:
-```bash
-cp .env.example .env
-# Заполните Binance API ключи, Telegram токен и доступ к сервисам
-```
-
-Пример основных переменных `.env`:
-```ini
-DATABASE_URL=postgresql+psycopg2://trading:trading@localhost:5432/trading
-RABBITMQ_URL=amqp://trading:trading@localhost:5672/
-REDIS_URL=redis://localhost:6379/0
-
-BINANCE_API_KEY=your_key
-BINANCE_API_SECRET=your_secret
-BINANCE_TESTNET=false
-
-TELEGRAM_ENABLED=true
-TELEGRAM_BOT_TOKEN=your_bot_token
-TELEGRAM_CHAT_ID=your_chat_id
-
-DRY_RUN=true
-RISK_PER_TRADE=0.02
-LEVERAGE=3
-
-MANUAL_OVERRIDE_ENABLED=false   # аварийное ручное approve/reject через API
-```
-
-### 2. Запуск через Docker Compose (локально)
+## Quick start
 
 ```bash
-# Сборка и запуск всех сервисов
-docker compose up -d --build
+cp .env.example .env            # fill in your own keys; keep DRY_RUN=true
+docker compose up -d --build    # Postgres, Redis, RabbitMQ, migrations, all 8 services
 
-# Проверка статуса контейнеров
-docker compose ps
+# tests
+pip install -e shared pytest jsonschema pyarrow fastapi uvicorn httpx pandas numpy pandas-ta scipy apscheduler python-telegram-bot matplotlib
+python -m pytest tests -q
 
-# Просмотр логов
-docker compose logs -f telegram-bot
+# one experiment: replay + evaluation
+python -m signal_generator.replay run --from 2026-01-01 --to 2026-08-31 \
+  --config experiments/E04.json --workers 2 --run-id E04-v1
+python -I scripts/analysis/readiness.py --run-id E04-v1
 ```
 
-### 3. Деплой в K3s-кластер
+Kubernetes: Helm chart in `helm/trading-platform`, build and deploy script in `scripts/build_and_import.sh`. More detail in [`docs/development.md`](docs/development.md) (Russian).
 
-```bash
-# Применение манифестов платформы
-kubectl apply -f infra/k8s/namespace.yaml
-kubectl apply -f infra/k8s/configmap.yaml
-kubectl apply -f infra/k8s/secrets.yaml
-kubectl apply -f infra/k8s/
+## Related
 
-# Развертывание мониторинга (Prometheus + Grafana)
-kubectl apply -f infra/monitoring/services.yaml
-kubectl apply -f infra/monitoring/prometheus.yaml
-kubectl apply -f infra/monitoring/dashboards-cm.yaml
-kubectl apply -f infra/monitoring/grafana.yaml
+- [nimble-training](https://github.com/devbatyr/nimble-training) fine-tunes a decision model on the dataset exported here. The boundary between the two repos is the [dataset contract](docs/training/dataset-contract.md) (v1.2): JSONL cards, outcome labels incl. fees, and `group_id` for leak-free splits.
 
-# Проверка статуса подов
-kubectl get pods -n trading
-```
+## How it was built
+
+Spec-driven, multi-agent AI workflow: an architect agent writes the roadmap and acceptance criteria, a lead agent turns each phase into tasks and reviews the commits, an executor agent implements and tests. I set the direction, read each phase report and decided whether to continue ([`docs/WORKFLOW.md`](docs/WORKFLOW.md), Russian).
+
+## Status & what I'd do differently
+
+- **Stopped at Phase 3 (edge research) after E10.** The roadmap condition "no entry edge on 1h" was met, so there was no live trading and no model training on this data.
+- **Validate the edge before building the platform.** The replay engine and the paired control should have come first; most of the microservices were built before I knew there was anything to trade.
+- **Start with longer history.** Eight months could not separate a +0.05 R effect from ±0.15 R monthly noise. I should have used the 32-month window from day one.
+- **Next step, if continued:** a different strategy family (medium-term trend on 4h/1d, picking assets rather than entries), as listed in the roadmap.
 
 ---
 
-## Telegram Команды (Dashboard v2)
-
-| Команда | Описание |
-|---------|----------|
-| `/start` | Приветствие и справка по доступным функциям |
-| `/status` | Баланс аккаунта, текущий режим (ACTIVE/QUIET), риск |
-| `/mode [active\|quiet] [hours]` | Переключение режима работы платформы |
-| `/scan` | Принудительный запуск сканирования рынка |
-| `/signals` | Список сигналов в статусе pending |
-| `/pause [hours]` | Пауза: режим QUIET, новые сделки не открываются |
-| `/resume` | Возобновить работу: режим ACTIVE |
-| `/selector` | Статус модели-селектора (сейчас «stub») |
-| `/positions` | Открытые позиции с PnL и кнопками частичного/полного закрытия |
-| `/close <id>` | Закрытие позиции по идентификатору |
-| `/report` | Сводка по завершенным сделкам и статистике |
-| `/analytics` | 3-панельный график: кривая капитала (30d), PnL по инструментам, донат винрейта |
-| `/journal` | Таймлайн ручных действий и закрытых позиций за текущую сессию |
-| `/watchlist` | Просмотр приоритетного списка монет (`/watchlist add SYMBOL`, `/watchlist remove SYMBOL`) |
-| `/alert <SYM> <PRICE>` | Установка ценового уведомления с мониторингом каждые 25 сек |
-| `/settings` | Интерактивное инлайн-меню: Риск (1/2/3%) |
-| `/explain <id>` | Разбор сетапа, индикаторов и аудита селектора по ID сигнала |
-| `/briefing` | Внеочередной запуск утреннего брифинга с отправкой тепловой карты рынка |
-| `/backtest [SYM] [days]` | Симуляция торговой стратегии с генерацией отчета и графика эквити |
-
----
-
-## Основные REST API Эндпоинты
-
-### Health & Observability
-- `GET /health` — проверка работоспособности сервиса
-- `GET /ready` — K8s readiness probe
-- `GET /metrics` — Prometheus метрики (порты 8000, 8011–8016)
-
-### Signals & Scanning
-- `GET /api/v1/signals?status=pending` — получение списка сигналов
-- `GET /api/v1/signals/{id}` — детальная информация по сигналу
-- `POST /api/v1/signals/scan` — запуск немедленного сканирования
-- `POST /api/v1/signals/{id}/approve` — аварийное ручное подтверждение (только `MANUAL_OVERRIDE_ENABLED=true`, иначе `403`)
-- `POST /api/v1/signals/{id}/reject` — аварийное отклонение с фиксацией причины (то же условие)
-
-### Positions & Risk
-- `GET /api/v1/positions/open` — открытые позиции (с рассчитанной маржой и notional)
-- `GET /api/v1/positions/history` — история закрытых сделок
-- `POST /api/v1/positions/{id}/close` — асинхронный запрос закрытия позиции
-
-### Backtesting & Analytics
-- `POST /api/v1/stats/backtest` — запуск бэктеста по историческим данным:
-  ```json
-  {
-    "symbol": "BTCUSDT",
-    "timeframe": "15m",
-    "days": 14,
-    "initial_balance": 1000.0
-  }
-  ```
-- `GET /api/v1/stats/summary` — финансовая сводка
-- `GET /api/v1/stats/accuracy` — точность сигналов и исходы
-
----
-
-## Структура репозитория
-
-```
-trading-bot/
-├── shared/                       # Общая библиотека (models, events, mq, metrics)
-│   ├── src/shared/
-│   │   ├── models/              # SQLAlchemy: TradeSignal, ExecutedTrade, TraderAction, SystemState
-│   │   ├── events/              # Pydantic-события RabbitMQ (SignalRaw, SignalScored, SignalSelected, TradeExecuted, etc.)
-│   │   ├── mq/                  # Асинхронный aio-pika клиент
-│   │   ├── metrics.py           # Единый экспортер метрик Prometheus
-│   │   ├── binance_client.py    # Асинхронный клиент Binance Futures
-│   │   └── database.py          # Сессии и подключение к PostgreSQL
-│   └── alembic/                 # Миграции структуры базы данных
-├── services/
-│   ├── api-gateway/             # FastAPI REST шлюз + движок бэктестинга
-│   │   └── src/api_gateway/backtest/  # Engine бэктестера
-│   ├── signal-generator/        # Сканер рынка, скоринг, свечные паттерны, Auto-Calibration по исходам
-│   ├── news-filter/             # Новостные признаки (Nimble: вопросы по новостям; источники CryptoPanic, Fear&Greed, Binance в enrichment.py)
-│   ├── selector/                # Выбор сигналов (заглушка в Фазе 0)
-│   ├── order-executor/          # Исполнение ордеров, Smart Position Manager (TP1/TP2/Trailing/Time-exit), Risk Manager
-│   ├── signal-tracker/          # Резолюция сигналов, Outcome Decision Matrix (TP/FP/Missed)
-│   ├── telegram-bot/            # Telegram-бот (Dashboard v2, графики matplotlib, инлайн-настройки)
-│   └── websocket-service/       # WebSocket-клиент котировок Binance в Redis
-├── infra/
-│   ├── k8s/                     # Kubernetes манифесты (Deployments, Services, ConfigMaps, Secrets)
-│   └── monitoring/              # Мониторинг (Prometheus, Grafana, 5 дашбордов)
-├── tests/                       # pytest: регрессии аудита и пайплайн Фазы 0
-├── scripts/                     # build_and_import.sh, reset_trading_data.sh (чистый старт данных)
-├── docs/                        # Подробная техническая документация по компонентам
-└── docker-compose.yml           # Локальное окружение для разработки
-```
-
----
-
-## Лицензия
-
-MIT
+Russian version of the original README: [`docs/README.ru.md`](docs/README.ru.md) · Roadmap: [`ROADMAP.md`](ROADMAP.md) (Russian)
